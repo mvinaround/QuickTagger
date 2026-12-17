@@ -1,0 +1,37 @@
+# QuickTagger contributor guide
+
+These instructions apply throughout the repository.
+
+## Development
+
+QuickTagger is a native Rust desktop app built with eframe and egui. Build and test Windows x64 first, then package macOS. Use the checked-in Cargo.lock. Keep generated executables and app bundles in the ignored target or dist directories.
+
+| File | Responsibility |
+| --- | --- |
+| src/main.rs | Library selection, tag editor, download form, player lifecycle and UI events |
+| src/media.rs | Tag reads and writes, catalogue lookup, artwork and yt-dlp arguments |
+| src/review.rs | Batch artist lookup, candidate selection and reviewed writes |
+| src/setup.rs | Startup tool checks, release downloads, verification and activation |
+| src/media/tests.rs | Media round trips, downloader integration and artist review tests |
+| packaging/macos.sh | Package the compiled binary into an ad-hoc signed Mac app |
+| .github/workflows/build.yml | Build, test and upload Windows before starting macOS |
+
+## Editing behavior
+
+- A filename click focuses the single-track editor and player. Checkboxes choose batch targets. Keep those selections independent.
+- Stage tag edits in the source directory, validate the result, then replace the original. Report failures per file and continue the batch.
+- For missing-artist lookup, use the title tag or the filename fallback. Reuse lookups for repeated titles. Show exact-title candidates with album context and require a choice for ambiguous results. Recheck the current title and missing artist before writing a reviewed match.
+- Run downloads, catalogue queries and installation on a worker. Return progress, completion and errors to the UI through events.
+- Use the media command resolver so the downloader and player can find verified app-managed binaries. Preserve the single-button startup installation and activate a downloaded toolset only after every checksum and executable check succeeds.
+
+## Verification
+
+Run `cargo fmt --check`, `cargo test --release --locked`, and `cargo build --release --locked`. The media tests need FFmpeg and generate temporary fixtures for MP3, FLAC, WAV and MP4. Launch the built app when changing the UI.
+
+Run the relevant opt-in checks when changing their workflows:
+
+- `cargo test --release --locked review_batch_missing_artists -- --ignored` uses the live catalogue and FFmpeg fixtures.
+- `cargo test --release --locked download_all_formats -- --ignored` uses yt-dlp and an HTTP-served video fixture specified by `QUICKTAGGER_TEST_URL`.
+- `cargo test --release --locked install_latest_tools -- --ignored` downloads real packages into a temporary directory and verifies the binaries.
+
+On a Mac, run `bash packaging/macos.sh` after the release build to produce `dist/QuickTagger-macOS.zip`. Update README.md when a change affects installation or how users operate the app.
