@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod media;
+mod review;
 use eframe::egui::{self, Color32, RichText};
 use media::{Change, Fields, Rules, FORMATS, LABELS};
 use std::{
@@ -18,12 +19,15 @@ enum Page {
     Download,
 }
 enum Event {
+    Review(Vec<review::Row>),
+    Saved(PathBuf),
     Imported(PathBuf, Fields),
     Log(String),
     Done,
 }
 #[derive(Default)]
 struct Desk {
+    review: Vec<review::Row>,
     files: Vec<(PathBuf, bool)>,
     focus: Option<usize>,
     fields: Fields,
@@ -78,7 +82,10 @@ impl Desk {
         self.job(ctx, move |tx| {
             for p in paths {
                 let result = match media::apply(&p, &change) {
-                    Ok(msg) => format!("Saved {}  {msg}", p.display()),
+                    Ok(msg) => {
+                        let _ = tx.send(Event::Saved(p.clone()));
+                        format!("Saved {}  {msg}", p.display())
+                    }
                     Err(e) => format!("Failed {}  ·  {e:#}", p.display()),
                 };
                 let _ = tx.send(Event::Log(result));
@@ -140,6 +147,16 @@ impl Desk {
                 let paths = self.selected();
                 ui.heading("Automated tagging");
                 ui.label(format!("{} checked tracks", paths.len()));
+                if ui
+                    .add_enabled(
+                        !paths.is_empty(),
+                        egui::Button::new("Find missing artists by title…"),
+                    )
+                    .clicked()
+                {
+                    let selected = paths.clone();
+                    self.job(ctx, move |tx| review::find(selected, tx));
+                }
                 ui.add_space(12.);
                 ui.checkbox(&mut self.rules.spaces, "Clean up whitespace");
                 ui.checkbox(
@@ -265,11 +282,16 @@ impl eframe::App for Desk {
                     }
                 }
                 Event::Log(s) => self.log.push(s),
+                Event::Review(rows) => self.review = rows,
+                Event::Saved(p) => {
+                    if let Some(i) = self.focus {
+                        if self.files[i].0 == p {
+                            self.focus(i);
+                        }
+                    }
+                }
                 Event::Done => {
                     self.worker = None;
-                    if let Some(i) = self.focus {
-                        self.focus(i);
-                    }
                 }
             }
         }
@@ -283,7 +305,7 @@ impl eframe::App for Desk {
             }
             ctx.request_repaint_after(Duration::from_millis(400));
         }
-        let ready = self.worker.is_none();
+        let ready = self.worker.is_none() && self.review.is_empty();
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(8.);
             ui.horizontal(|ui| {
@@ -408,7 +430,11 @@ impl eframe::App for Desk {
                 });
             });
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_enabled_ui(ready, |ui| self.panel(ui, ctx));
+            if !self.review.is_empty() {
+                self.artist_review(ui, ctx);
+            } else {
+                ui.add_enabled_ui(ready, |ui| self.panel(ui, ctx));
+            }
         });
     }
 }

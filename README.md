@@ -29,3 +29,5 @@ Extract the macOS zip and move QuickTagger.app to Applications. The bundle is ad
 Install stable Rust and the platform's native build tools. Run `cargo build --release --locked`. On macOS run `bash packaging/macos.sh` after building. The GitHub Actions workflow tests and packages Windows first, then macOS.
 
 `cargo test --locked` exercises tag repair, comment cleanup, manual edits, tag stripping and media decoding for all four formats using FFmpeg-generated fixtures. For a downloader integration test, set `QUICKTAGGER_TEST_URL` to an HTTP URL serving a short MP4 fixture and run `cargo test download_all_formats -- --ignored`.
+
+For missing artists, check the files in the library and open **Batch tools → Find missing artists by title**. The review lists exact-title catalogue matches with artist and album. Select the intended performer for ambiguous titles and save the reviewed choices together. Existing artists are skipped. If the title tag is empty, the lookup uses the filename stem.

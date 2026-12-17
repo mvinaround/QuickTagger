@@ -50,8 +50,61 @@ pub struct Rules {
 }
 pub enum Change {
     Edit(Fields),
+    MissingArtist { title: String, artist: String },
     Fix(Rules),
     Strip,
+}
+pub fn search_title(path: &Path, fields: &Fields) -> String {
+    if !fields[0].trim().is_empty() {
+        return fields[0].trim().to_owned();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    stem.split_once(" - ")
+        .map(|(_, title)| title)
+        .unwrap_or(&stem)
+        .trim()
+        .to_owned()
+}
+pub fn artists_by_title(title: &str) -> Result<Vec<(String, String)>> {
+    ensure!(!title.is_empty(), "Title is empty");
+    let response: Value = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .get("https://itunes.apple.com/search")
+        .query("term", title)
+        .query("entity", "song")
+        .query("attribute", "songTerm")
+        .query("limit", "100")
+        .call()?
+        .into_json()?;
+    let mut artists = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for hit in response["results"]
+        .as_array()
+        .context("Invalid catalogue response")?
+    {
+        let Some(name) = hit["artistName"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if hit["trackName"]
+            .as_str()
+            .is_some_and(|t| t.trim().to_lowercase() == title.trim().to_lowercase())
+            && seen.insert(name.to_lowercase())
+        {
+            artists.push((
+                name.to_owned(),
+                hit["collectionName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(artists)
 }
 fn lookup(fields: &Fields, match_track: bool) -> Result<Value> {
     let [title, artist, album, ..] = fields;
@@ -139,6 +192,13 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
         let tag = file.primary_tag_mut().context("Unsupported tag format")?;
         match change {
             Change::Edit(v) => values = v.clone(),
+            Change::MissingArtist { title, artist } => {
+                ensure!(
+                    values[1].trim().is_empty() && search_title(path, &values) == *title,
+                    "Track changed since lookup"
+                );
+                values[1] = artist.clone();
+            }
             Change::Fix(r) => {
                 if r.spaces {
                     for v in &mut values {
@@ -190,6 +250,9 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
             Change::Strip => unreachable!(),
         }
         for (k, v) in keys().into_iter().zip(values.iter().cloned()) {
+            if matches!(change, Change::MissingArtist { .. }) && k != ItemKey::TrackArtist {
+                continue;
+            }
             if v.is_empty() {
                 tag.remove_key(&k);
             } else {

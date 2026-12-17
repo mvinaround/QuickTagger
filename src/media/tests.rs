@@ -77,3 +77,65 @@ fn download_all_formats() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the live iTunes catalogue and FFmpeg"]
+fn review_batch_missing_artists() -> Result<()> {
+    use crate::{review, Event};
+    let dir = tempfile::tempdir()?;
+    let mut paths = Vec::new();
+    for n in 1..=3 {
+        let p = dir.path().join(format!("copy-{n}.mp3"));
+        ensure!(
+            command("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=0.2",
+                    "-metadata",
+                    "title=One More Time"
+                ])
+                .arg(&p)
+                .status()?
+                .success(),
+            "fixture"
+        );
+        paths.push(p);
+    }
+    let mut existing = read(&paths[2])?;
+    existing[1] = "Existing Artist".into();
+    apply(&paths[2], &Change::Edit(existing.clone()))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    review::find(paths.clone(), tx);
+    let rows = rx
+        .into_iter()
+        .find_map(|e| {
+            if let Event::Review(rows) = e {
+                Some(rows)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for p in &paths[..2] {
+        let artists = artists_by_title("One More Time")?;
+        let artist = artists
+            .into_iter()
+            .find(|(name, _)| name == "Daft Punk")
+            .context("Daft Punk missing")?
+            .0;
+        let change = Change::MissingArtist {
+            title: "One More Time".into(),
+            artist,
+        };
+        apply(p, &change)?;
+        assert_eq!(read(p)?[1], "Daft Punk");
+        assert!(apply(p, &change).is_err());
+    }
+    assert_eq!(read(&paths[2])?, existing);
+    Ok(())
+}
