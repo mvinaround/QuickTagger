@@ -1,4 +1,5 @@
 use anyhow::{ensure, Context, Result};
+#[cfg(windows)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -75,6 +76,7 @@ pub fn missing() -> Vec<String> {
         .map(|n| n.to_string())
         .collect()
 }
+#[cfg(windows)]
 fn asset(agent: &ureq::Agent, repo: &str, suffix: &str) -> Result<(String, String)> {
     let data: Value = agent
         .get(&format!(
@@ -170,18 +172,28 @@ fn install_in(root: &Path, progress: impl Fn(String)) -> Result<()> {
         .timeout_read(Duration::from_secs(60))
         .build();
     progress("Finding the latest yt-dlp release…".into());
-    let (url, hash) = asset(
-        &agent,
-        "yt-dlp/yt-dlp",
-        if cfg!(windows) {
-            "yt-dlp.exe"
-        } else {
-            "yt-dlp_macos"
-        },
-    )?;
+    let name = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp_macos"
+    };
+    let base = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+    let manifest = agent
+        .get(&format!("{base}/SHA2-256SUMS"))
+        .call()?
+        .into_string()?;
+    let hash = manifest
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let digest = parts.next()?;
+            (parts.next() == Some(name)).then_some(digest)
+        })
+        .context("yt-dlp release manifest is missing the platform checksum")?;
+    let url = format!("{base}/{name}");
     fetch(
         agent.get(&url).call()?,
-        &hash,
+        hash,
         &bin.join(executable("yt-dlp")),
         "yt-dlp",
         &progress,
