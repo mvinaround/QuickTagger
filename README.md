@@ -4,16 +4,17 @@ A Rust desktop library, tag editor and downloader for MP3, FLAC, WAV and MP4.
 
 ## Windows
 
-Run `quicktagger.exe` from the Windows build artifact. Downloading needs yt-dlp, ffmpeg and ffprobe on PATH. The player needs ffplay on PATH. Install the tools if needed, then restart QuickTagger.
-
-```powershell
-winget install --id yt-dlp.yt-dlp --exact
-winget install --id Gyan.FFmpeg --exact
-```
+Run `quicktagger.exe` from the Windows build artifact.
 
 ## macOS
 
-Extract the macOS zip and move QuickTagger.app to Applications. The bundle is ad-hoc signed. On a Mac with Homebrew, install the media tools with `brew install yt-dlp ffmpeg`. Verify `ffplay -version` if playback is unavailable.
+Extract the macOS zip and move QuickTagger.app to Applications. The bundle is ad-hoc signed.
+
+## First launch
+
+QuickTagger checks yt-dlp, FFmpeg, FFprobe and FFplay on startup. If a tool is missing or cannot run, click **Install latest tools**. The app downloads the latest release packages, checks their SHA-256 digests, and runs each executable before activating them. The tools are available immediately. Close the setup window to work on local tags without installing.
+
+Open **Media tools…** to reinstall or update later. QuickTagger stores its own tools under `%LOCALAPPDATA%\QuickTagger\tools` on Windows and `~/Library/Application Support/QuickTagger/tools` on macOS. Downloads come from the yt-dlp GitHub releases, Gyan's Windows FFmpeg release builds, and Martin Riedl's macOS FFmpeg release builds.
 
 ## Using the library
 
@@ -31,3 +32,4 @@ Install stable Rust and the platform's native build tools. Run `cargo build --re
 `cargo test --locked` exercises tag repair, comment cleanup, manual edits, tag stripping and media decoding for all four formats using FFmpeg-generated fixtures. For a downloader integration test, set `QUICKTAGGER_TEST_URL` to an HTTP URL serving a short MP4 fixture and run `cargo test download_all_formats -- --ignored`.
 
 For missing artists, check the files in the library and open **Batch tools → Find missing artists by title**. The review lists exact-title catalogue matches with artist and album. Select the intended performer for ambiguous titles and save the reviewed choices together. Existing artists are skipped. If the title tag is empty, the lookup uses the filename stem.
+

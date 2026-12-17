@@ -1,0 +1,263 @@
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+pub const TOOLS: [&str; 4] = ["yt-dlp", "ffmpeg", "ffprobe", "ffplay"];
+fn root() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let base = PathBuf::from(
+        std::env::var_os("LOCALAPPDATA").context("Missing local application data folder")?,
+    );
+    #[cfg(not(windows))]
+    let base = PathBuf::from(std::env::var_os("HOME").context("Missing home folder")?)
+        .join("Library/Application Support");
+    Ok(base.join("QuickTagger/tools"))
+}
+fn executable(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+fn active(root: &Path) -> Option<PathBuf> {
+    let value = fs::read_to_string(root.join("active")).ok()?;
+    let name = value.trim();
+    (name.starts_with("tools-") && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        .then(|| root.join(name))
+}
+pub fn managed() -> Option<PathBuf> {
+    active(&root().ok()?)
+}
+pub fn resolve(name: &str) -> PathBuf {
+    let exe = executable(name);
+    managed()
+        .into_iter()
+        .chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|p| p.is_absolute()),
+        )
+        .map(|p| p.join(&exe))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("__quicktagger_missing_tool__").join(exe))
+}
+pub fn raw_command(path: &Path) -> Command {
+    let mut c = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
+    c
+}
+fn verify(name: &str, path: &Path) -> Result<()> {
+    let result = raw_command(path)
+        .arg(if name == "yt-dlp" {
+            "--version"
+        } else {
+            "-version"
+        })
+        .output()
+        .with_context(|| format!("Cannot run {name}"))?;
+    ensure!(
+        result.status.success(),
+        "{name} failed its version check: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}
+pub fn missing() -> Vec<String> {
+    TOOLS
+        .iter()
+        .filter(|name| verify(name, &resolve(name)).is_err())
+        .map(|n| n.to_string())
+        .collect()
+}
+fn asset(agent: &ureq::Agent, repo: &str, suffix: &str) -> Result<(String, String)> {
+    let data: Value = agent
+        .get(&format!(
+            "https://api.github.com/repos/{repo}/releases/latest"
+        ))
+        .call()?
+        .into_json()?;
+    let a = data["assets"]
+        .as_array()
+        .context("Missing release assets")?
+        .iter()
+        .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(suffix)))
+        .context("Latest release has no matching binary")?;
+    Ok((
+        a["browser_download_url"]
+            .as_str()
+            .context("Missing download link")?
+            .into(),
+        a["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .context("Missing release SHA-256")?
+            .into(),
+    ))
+}
+fn fetch(
+    response: ureq::Response,
+    hash: &str,
+    dest: &Path,
+    label: &str,
+    progress: &impl Fn(String),
+) -> Result<()> {
+    ensure!(
+        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid SHA-256 for {label}"
+    );
+    let mut reader = response.into_reader();
+    let mut output = fs::File::create(dest)?;
+    let mut digest = Sha256::new();
+    let mut buf = [0u8; 65536];
+    let mut total = 0u64;
+    let mut last = 0;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        ensure!(total < 600_000_000, "Unexpected download size for {label}");
+        output.write_all(&buf[..n])?;
+        digest.update(&buf[..n]);
+        if total - last >= 4_194_304 {
+            progress(format!("Downloading {label} · {} MiB", total / 1_048_576));
+            last = total;
+        }
+    }
+    ensure!(
+        format!("{:x}", digest.finalize()).eq_ignore_ascii_case(hash),
+        "Checksum mismatch for {label}"
+    );
+    Ok(())
+}
+fn unpack(zip: &Path, bin: &Path, names: &[&str]) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(zip)?)?;
+    for &name in names {
+        let exe = executable(name);
+        let index = (0..archive.len())
+            .find(|&i| {
+                archive.by_index(i).is_ok_and(|e| {
+                    !e.is_dir()
+                        && !e.name().starts_with("__MACOSX/")
+                        && e.name().rsplit('/').next() == Some(&exe)
+                })
+            })
+            .with_context(|| format!("{exe} missing from archive"))?;
+        let mut entry = archive.by_index(index)?;
+        ensure!(entry.size() < 600_000_000, "Unexpected executable size");
+        std::io::copy(&mut entry, &mut fs::File::create(bin.join(exe))?)?;
+    }
+    Ok(())
+}
+pub fn install(progress: impl Fn(String)) -> Result<()> {
+    install_in(&root()?, progress)
+}
+fn install_in(root: &Path, progress: impl Fn(String)) -> Result<()> {
+    fs::create_dir_all(root)?;
+    let stage = tempfile::Builder::new().prefix("tools-").tempdir_in(root)?;
+    let tmp = tempfile::tempdir_in(root)?;
+    let bin = stage.path();
+    let agent = ureq::AgentBuilder::new()
+        .user_agent("QuickTagger/0.1")
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .build();
+    progress("Finding the latest yt-dlp release…".into());
+    let (url, hash) = asset(
+        &agent,
+        "yt-dlp/yt-dlp",
+        if cfg!(windows) {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp_macos"
+        },
+    )?;
+    fetch(
+        agent.get(&url).call()?,
+        &hash,
+        &bin.join(executable("yt-dlp")),
+        "yt-dlp",
+        &progress,
+    )?;
+    let zip = tmp.path().join("ffmpeg.zip");
+    progress("Finding the latest FFmpeg release…".into());
+    #[cfg(windows)]
+    {
+        let (url, hash) = asset(&agent, "GyanD/codexffmpeg", "-essentials_build.zip")?;
+        fetch(agent.get(&url).call()?, &hash, &zip, "FFmpeg", &progress)?;
+        progress("Extracting FFmpeg, FFprobe and FFplay…".into());
+        unpack(&zip, bin, &TOOLS[1..])?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        for &name in &TOOLS[1..] {
+            let url = format!(
+                "https://ffmpeg.martin-riedl.de/redirect/latest/macos/{arch}/release/{name}.zip"
+            );
+            let response = agent.get(&url).call()?;
+            let hash_url = format!("{}.sha256", response.get_url());
+            let checksum = agent.get(&hash_url).call()?.into_string()?;
+            fetch(
+                response,
+                checksum
+                    .split_whitespace()
+                    .next()
+                    .context("Empty FFmpeg checksum")?,
+                &zip,
+                name,
+                &progress,
+            )?;
+            unpack(&zip, bin, &[name])?;
+        }
+        for name in TOOLS {
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    progress("Checking installed tools…".into());
+    for name in TOOLS {
+        verify(name, &bin.join(executable(name)))?;
+    }
+    let mut pointer = tempfile::NamedTempFile::new_in(root)?;
+    pointer.write_all(
+        bin.file_name()
+            .unwrap()
+            .to_str()
+            .context("Invalid tools directory")?
+            .as_bytes(),
+    )?;
+    let saved = stage.keep();
+    if let Err(e) = pointer.persist(root.join("active")) {
+        let _ = fs::remove_dir_all(saved);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "downloads and verifies real release binaries"]
+    fn install_latest_tools() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        install_in(tmp.path(), |s| println!("{s}"))?;
+        let bin = active(tmp.path()).context("Tools not activated")?;
+        for name in TOOLS {
+            verify(name, &bin.join(executable(name)))?;
+        }
+        Ok(())
+    }
+}

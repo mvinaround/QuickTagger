@@ -14,6 +14,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
+      - run: cargo test --release --locked install_latest_tools -- --ignored
       - run: cargo test --release --locked
       - uses: actions/upload-artifact@v4
         with:
@@ -28,9 +29,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
       - run: command -v ffmpeg || brew install ffmpeg
+      - run: cargo test --release --locked install_latest_tools -- --ignored
       - run: cargo test --release --locked
       - run: bash packaging/macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: QuickTagger-macOS
           path: dist/QuickTagger-macOS.zip
+

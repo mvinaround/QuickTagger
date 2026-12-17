@@ -292,13 +292,7 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
     Ok(notice)
 }
 pub fn command(name: &str) -> Command {
-    let mut cmd = Command::new(name);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd
+    crate::setup::raw_command(&crate::setup::resolve(name))
 }
 pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
     let parsed = url::Url::parse(url)?;
@@ -308,6 +302,12 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
     );
     ensure!(FORMATS.contains(&fmt), "Unsupported format");
     let mut cmd = command("yt-dlp");
+    if let Some(bin) = crate::setup::managed().filter(|p| {
+        p.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX))
+            .is_file()
+    }) {
+        cmd.arg("--ffmpeg-location").arg(bin);
+    }
     cmd.args([
         "--ignore-config",
         "--no-playlist",

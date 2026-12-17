@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod media;
 mod review;
+mod setup;
 use eframe::egui::{self, Color32, RichText};
 use media::{Change, Fields, Rules, FORMATS, LABELS};
 use std::{
@@ -19,6 +20,9 @@ enum Page {
     Download,
 }
 enum Event {
+    ToolsChecked(Vec<String>),
+    SetupProgress(String),
+    SetupFinished(Result<(), String>),
     Review(Vec<review::Row>),
     Saved(PathBuf),
     Imported(PathBuf, Fields),
@@ -27,6 +31,9 @@ enum Event {
 }
 #[derive(Default)]
 struct Desk {
+    missing: Vec<String>,
+    setup_open: bool,
+    setup_message: String,
     review: Vec<review::Row>,
     files: Vec<(PathBuf, bool)>,
     focus: Option<usize>,
@@ -274,6 +281,24 @@ impl eframe::App for Desk {
         let events: Vec<_> = self.worker.iter().flat_map(|rx| rx.try_iter()).collect();
         for e in events {
             match e {
+                Event::ToolsChecked(names) => {
+                    self.setup_open = !names.is_empty();
+                    self.missing = names;
+                }
+                Event::SetupProgress(s) => self.setup_message = s,
+                Event::SetupFinished(result) => match result {
+                    Ok(()) => {
+                        self.setup_open = false;
+                        self.missing.clear();
+                        self.setup_message.clear();
+                        self.log
+                            .push("Latest media tools installed and verified.".into());
+                    }
+                    Err(e) => {
+                        self.setup_open = true;
+                        self.setup_message = format!("Installation failed · {e}");
+                    }
+                },
                 Event::Imported(p, v) => {
                     self.add(p.clone());
                     if self.focus.is_none() {
@@ -305,13 +330,20 @@ impl eframe::App for Desk {
             }
             ctx.request_repaint_after(Duration::from_millis(400));
         }
-        let ready = self.worker.is_none() && self.review.is_empty();
+        let ready = self.worker.is_none() && self.review.is_empty() && !self.setup_open;
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("QuickTagger").color(Color32::from_rgb(116, 218, 198)));
                 ui.separator();
                 ui.label("Media library");
+                if ui
+                    .add_enabled(ready, egui::Button::new("Media tools…"))
+                    .clicked()
+                {
+                    self.setup_open = true;
+                    self.setup_message.clear();
+                }
             });
             ui.add_space(8.);
         });
@@ -436,6 +468,24 @@ impl eframe::App for Desk {
                 ui.add_enabled_ui(ready, |ui| self.panel(ui, ctx));
             }
         });
+        if self.setup_open {
+            egui::Window::new("Media tool setup").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).show(ctx,|ui|{
+                ui.set_max_width(430.);
+                if !self.missing.is_empty(){ui.heading("Media tools needed");ui.label(format!("Missing or unavailable: {}",self.missing.join(", ")));}
+                ui.label("Install the latest yt-dlp and FFmpeg for downloading and playback. FFprobe and FFplay are included.");
+                if !self.setup_message.is_empty(){ui.label(&self.setup_message);}
+                if self.worker.is_some(){ui.spinner();}else{ui.horizontal(|ui|{
+                    if ui.button("Install latest tools").clicked(){
+                        self.setup_message="Starting download…".into();
+                        self.job(ctx,|tx|{
+                            let result=setup::install(|s|{let _=tx.send(Event::SetupProgress(s));}).map_err(|e|format!("{e:#}"));
+                            let _=tx.send(Event::SetupFinished(result));
+                        });
+                    }
+                    if ui.button("Close").clicked(){self.setup_open=false;}
+                });}
+            });
+        }
     }
 }
 fn name(p: &Path) -> String {
@@ -473,7 +523,7 @@ fn main() -> eframe::Result<()> {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
             let downloads = home.join("Downloads");
-            Ok(Box::new(Desk {
+            let mut desk = Desk {
                 directory: if downloads.is_dir() { downloads } else { home },
                 rules: Rules {
                     spaces: true,
@@ -481,7 +531,11 @@ fn main() -> eframe::Result<()> {
                     ..Default::default()
                 },
                 ..Desk::default()
-            }))
+            };
+            desk.job(&cc.egui_ctx, |tx| {
+                let _ = tx.send(Event::ToolsChecked(setup::missing()));
+            });
+            Ok(Box::new(desk))
         }),
     )
 }
