@@ -49,6 +49,7 @@ pub struct Rules {
     pub lookup: bool,
 }
 pub enum Change {
+    Artwork,
     Edit(Fields),
     MissingArtist { title: String, artist: String },
     Fix(Rules),
@@ -215,31 +216,20 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
                         values[1] = artist.trim().to_owned();
                     }
                 }
-                if r.artwork || r.lookup {
-                    match lookup(&values, r.lookup) {
+                if r.lookup {
+                    match lookup(&values, true) {
                         Ok(hit) => {
-                            if r.lookup {
-                                for (i, key) in [
-                                    (2, "collectionName"),
-                                    (3, "primaryGenreName"),
-                                    (4, "trackNumber"),
-                                ] {
-                                    if values[i].is_empty() {
-                                        values[i] = hit[key]
-                                            .as_str()
-                                            .map(str::to_owned)
-                                            .or_else(|| hit[key].as_u64().map(|n| n.to_string()))
-                                            .unwrap_or_default();
-                                    }
-                                }
-                            }
-                            if r.artwork {
-                                match cover(&hit) {
-                                    Ok(pic) => {
-                                        tag.remove_picture_type(PictureType::CoverFront);
-                                        tag.push_picture(pic);
-                                    }
-                                    Err(e) => notice = format!("Artwork skipped: {e}"),
+                            for (i, key) in [
+                                (2, "collectionName"),
+                                (3, "primaryGenreName"),
+                                (4, "trackNumber"),
+                            ] {
+                                if values[i].is_empty() {
+                                    values[i] = hit[key]
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .or_else(|| hit[key].as_u64().map(|n| n.to_string()))
+                                        .unwrap_or_default();
                                 }
                             }
                         }
@@ -247,10 +237,17 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
                     }
                 }
             }
+            Change::Artwork => {
+                let pic = cover(&lookup(&values, false)?)?;
+                tag.remove_picture_type(PictureType::CoverFront);
+                tag.push_picture(pic);
+            }
             Change::Strip => unreachable!(),
         }
         for (k, v) in keys().into_iter().zip(values.iter().cloned()) {
-            if matches!(change, Change::MissingArtist { .. }) && k != ItemKey::TrackArtist {
+            if matches!(change, Change::Artwork)
+                || (matches!(change, Change::MissingArtist { .. }) && k != ItemKey::TrackArtist)
+            {
                 continue;
             }
             if v.is_empty() {

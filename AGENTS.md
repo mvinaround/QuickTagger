@@ -35,3 +35,5 @@ Run the relevant opt-in checks when changing their workflows:
 - `cargo test --release --locked install_latest_tools -- --ignored` downloads real packages into a temporary directory and verifies the binaries.
 
 On a Mac, run `bash packaging/macos.sh` after the release build to produce `dist/QuickTagger-macOS.zip`. Update README.md when a change affects installation or how users operate the app.
+
+When investigating a reported failure, check the persistent diagnostic log under the platform-specific path in README.md. The artwork pass must read tags from disk after repairs, artist review and catalogue saves.

@@ -7,6 +7,10 @@ pub struct Row {
     choice: Option<usize>,
 }
 pub fn find(paths: Vec<PathBuf>, tx: Sender<Event>) {
+    let rows = candidates(paths, &tx);
+    let _ = tx.send(Event::Review(rows));
+}
+fn candidates(paths: Vec<PathBuf>, tx: &Sender<Event>) -> Vec<Row> {
     let mut cache = HashMap::new();
     let mut rows = Vec::new();
     let mut filled = 0;
@@ -46,7 +50,78 @@ pub fn find(paths: Vec<PathBuf>, tx: Sender<Event>) {
         "{} tracks with artist matches. {filled} already had an artist.",
         rows.len()
     )));
-    let _ = tx.send(Event::Review(rows));
+    rows
+}
+pub struct Online {
+    pub paths: Vec<PathBuf>,
+    pub lookup: bool,
+    pub artwork: bool,
+}
+fn phase(paths: Vec<PathBuf>, change: Change, label: &str, tx: &Sender<Event>) -> Vec<PathBuf> {
+    let _ = tx.send(Event::Log(format!("{label} · {} tracks", paths.len())));
+    paths
+        .into_iter()
+        .filter(|p| match media::apply(p, &change) {
+            Ok(note) => {
+                let _ = tx.send(Event::Saved(p.clone()));
+                let _ = tx.send(Event::Log(format!(
+                    "{label} · {} · saved {note}",
+                    p.display()
+                )));
+                true
+            }
+            Err(e) => {
+                let _ = tx.send(Event::Log(format!(
+                    "{label} · {} · skipped: {e:#}",
+                    p.display()
+                )));
+                false
+            }
+        })
+        .collect()
+}
+impl Online {
+    fn finish(self, tx: &Sender<Event>) {
+        let mut paths = self.paths;
+        if self.lookup {
+            paths = phase(
+                paths,
+                Change::Fix(media::Rules {
+                    lookup: true,
+                    ..Default::default()
+                }),
+                "Catalogue tags",
+                tx,
+            );
+        }
+        if self.artwork {
+            phase(paths, Change::Artwork, "Artwork", tx);
+        }
+    }
+}
+pub fn batch(paths: Vec<PathBuf>, mut rules: media::Rules, tx: Sender<Event>) {
+    let (lookup, artwork) = (rules.lookup, rules.artwork);
+    rules.lookup = false;
+    rules.artwork = false;
+    let paths = if rules.infer || rules.comments || rules.spaces {
+        phase(paths, Change::Fix(rules), "Repair tags", &tx)
+    } else {
+        paths
+    };
+    if !lookup && !artwork {
+        return;
+    }
+    let rows = candidates(paths.clone(), &tx);
+    let online = Online {
+        paths,
+        lookup,
+        artwork,
+    };
+    if rows.is_empty() {
+        online.finish(&tx);
+    } else {
+        let _ = tx.send(Event::BatchReview(rows, online));
+    }
 }
 impl Desk {
     pub fn artist_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -58,12 +133,17 @@ impl Desk {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    count > 0,
-                    egui::Button::new(format!("Save {count} artist tags")),
+                    count > 0 || self.online.is_some(),
+                    egui::Button::new(if self.online.is_some() {
+                        format!("Save {count} artist tags and continue")
+                    } else {
+                        format!("Save {count} artist tags")
+                    }),
                 )
                 .clicked()
             {
                 let rows = std::mem::take(&mut self.review);
+                let online = self.online.take();
                 self.stop();
                 self.job(ctx, move |tx| {
                     for row in rows {
@@ -85,10 +165,14 @@ impl Desk {
                         };
                         let _ = tx.send(Event::Log(msg));
                     }
+                    if let Some(online) = online {
+                        online.finish(&tx);
+                    }
                 });
             }
             if ui.button("Cancel").clicked() {
                 self.review.clear();
+                self.online = None;
             }
         });
         ui.separator();
@@ -117,5 +201,82 @@ impl Desk {
                 });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{ensure, Context, Result};
+    use lofty::file::TaggedFileExt;
+
+    #[test]
+    #[ignore = "uses the live catalogue, cover service and FFmpeg"]
+    fn repair_before_artwork() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = dir.path().join("One More Time.mp3");
+        ensure!(
+            media::command("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=0.2"
+                ])
+                .arg(&p)
+                .status()?
+                .success(),
+            "fixture"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        batch(
+            vec![p.clone()],
+            media::Rules {
+                infer: true,
+                lookup: true,
+                artwork: true,
+                ..Default::default()
+            },
+            tx.clone(),
+        );
+        let (rows, online) = rx
+            .try_iter()
+            .find_map(|e| {
+                if let Event::BatchReview(r, o) = e {
+                    Some((r, o))
+                } else {
+                    None
+                }
+            })
+            .context("missing artist review")?;
+        assert_eq!(media::read(&p)?[0], "One More Time");
+        assert!(lofty::read_from_path(&p)?
+            .primary_tag()
+            .unwrap()
+            .pictures()
+            .is_empty());
+        let artist = &rows[0]
+            .artists
+            .iter()
+            .find(|(n, _)| n == "Daft Punk")
+            .context("artist")?
+            .0;
+        media::apply(
+            &p,
+            &Change::MissingArtist {
+                title: rows[0].title.clone(),
+                artist: artist.clone(),
+            },
+        )?;
+        online.finish(&tx);
+        assert_eq!(media::read(&p)?[2], "Discovery");
+        assert!(!lofty::read_from_path(&p)?
+            .primary_tag()
+            .unwrap()
+            .pictures()
+            .is_empty());
+        Ok(())
     }
 }

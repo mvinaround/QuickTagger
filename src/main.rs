@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod diagnostics;
 mod media;
 mod review;
 mod setup;
@@ -20,6 +21,7 @@ enum Page {
     Download,
 }
 enum Event {
+    BatchReview(Vec<review::Row>, review::Online),
     ToolsChecked(Vec<String>),
     SetupProgress(String),
     SetupFinished(Result<(), String>),
@@ -31,6 +33,7 @@ enum Event {
 }
 #[derive(Default)]
 struct Desk {
+    online: Option<review::Online>,
     missing: Vec<String>,
     setup_open: bool,
     setup_message: String,
@@ -50,6 +53,12 @@ struct Desk {
     confirm: bool,
 }
 impl Desk {
+    fn record(&mut self, message: String) {
+        if let Err(e) = diagnostics::write(&message) {
+            self.log.push(format!("Cannot write diagnostic log: {e}"));
+        }
+        self.log.push(message);
+    }
     fn add(&mut self, p: PathBuf) {
         if !self.files.iter().any(|(f, _)| f == &p) {
             self.files.push((p, true));
@@ -63,7 +72,7 @@ impl Desk {
             }
             Err(e) => {
                 self.focus = None;
-                self.log.push(e.to_string());
+                self.record(e.to_string());
             }
         }
     }
@@ -72,7 +81,12 @@ impl Desk {
         self.worker = Some(rx);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            work(tx.clone());
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(tx.clone()))).is_err()
+            {
+                let _ = tx.send(Event::Log(
+                    "Operation stopped unexpectedly. See the diagnostic log.".into(),
+                ));
+            }
             let _ = tx.send(Event::Done);
             ctx.request_repaint();
         });
@@ -189,7 +203,10 @@ impl Desk {
                     )
                     .clicked()
                 {
-                    self.apply(ctx, paths.clone(), Change::Fix(self.rules.clone()));
+                    self.stop();
+                    let rules = self.rules.clone();
+                    let selected = paths.clone();
+                    self.job(ctx, move |tx| review::batch(selected, rules, tx));
                 }
                 ui.add_space(22.);
                 ui.separator();
@@ -247,6 +264,7 @@ impl Desk {
                     let url = self.url.trim().to_owned();
                     let dir = self.directory.clone();
                     let fmt = FORMATS[self.fmt];
+                    self.record(format!("Download requested: {fmt} into {}", dir.display()));
                     self.job(ctx, move |tx| match media::download(&url, fmt, &dir) {
                         Ok(p) => match media::read(&p) {
                             Ok(v) => {
@@ -282,32 +300,45 @@ impl eframe::App for Desk {
         for e in events {
             match e {
                 Event::ToolsChecked(names) => {
+                    self.record(if names.is_empty() {
+                        "Startup check: all media tools available".into()
+                    } else {
+                        format!("Startup check: unavailable tools: {}", names.join(", "))
+                    });
                     self.setup_open = !names.is_empty();
                     self.missing = names;
                 }
-                Event::SetupProgress(s) => self.setup_message = s,
+                Event::SetupProgress(s) => {
+                    let _ = diagnostics::write(&s);
+                    self.setup_message = s;
+                }
                 Event::SetupFinished(result) => match result {
                     Ok(()) => {
                         self.setup_open = false;
                         self.missing.clear();
                         self.setup_message.clear();
-                        self.log
-                            .push("Latest media tools installed and verified.".into());
+                        self.record("Latest media tools installed and verified.".into());
                     }
                     Err(e) => {
                         self.setup_open = true;
                         self.setup_message = format!("Installation failed · {e}");
+                        self.record(self.setup_message.clone());
                     }
                 },
                 Event::Imported(p, v) => {
+                    self.record(format!("Imported {}", p.display()));
                     self.add(p.clone());
                     if self.focus.is_none() {
                         self.focus = self.files.iter().position(|(f, _)| *f == p);
                         self.fields = v;
                     }
                 }
-                Event::Log(s) => self.log.push(s),
+                Event::Log(s) => self.record(s),
                 Event::Review(rows) => self.review = rows,
+                Event::BatchReview(rows, online) => {
+                    self.review = rows;
+                    self.online = Some(online);
+                }
                 Event::Saved(p) => {
                     if let Some(i) = self.focus {
                         if self.files[i].0 == p {
@@ -323,7 +354,7 @@ impl eframe::App for Desk {
         if let Some(player) = &mut self.player {
             if let Ok(Some(status)) = player.try_wait() {
                 if !status.success() {
-                    self.log.push(format!("Player exited with {status}"));
+                    self.record(format!("Player exited with {status}"));
                 }
                 self.player = None;
                 self.playing.clear();
@@ -363,8 +394,9 @@ impl eframe::App for Desk {
                         Ok(c) => {
                             self.player = Some(c);
                             self.playing = name(path);
+                            self.record(format!("Playback started: {}", path.display()));
                         }
-                        Err(e) => self.log.push(format!("Cannot start ffplay: {e}")),
+                        Err(e) => self.record(format!("Cannot start ffplay: {e}")),
                     }
                 }
                 if ui
@@ -376,12 +408,22 @@ impl eframe::App for Desk {
                 if self.player.is_some() {
                     ui.label(format!("{}   ·   Space to pause in player", self.playing));
                 }
-                if !ready {
+                if self.worker.is_some() {
                     ui.spinner();
                     ui.label("Working…");
                 }
             });
             ui.collapsing("Activity history", |ui| {
+                if let Ok(path) = diagnostics::path() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Open diagnostic log").clicked() {
+                            if let Err(e) = diagnostics::open() {
+                                self.record(format!("Cannot open log: {e}"));
+                            }
+                        }
+                        ui.weak(path.display().to_string());
+                    });
+                }
                 egui::ScrollArea::vertical()
                     .max_height(105.)
                     .stick_to_bottom(true)
@@ -430,7 +472,7 @@ impl eframe::App for Desk {
                                         v.sort();
                                         self.import(ctx, v);
                                     }
-                                    Err(e) => self.log.push(e.to_string()),
+                                    Err(e) => self.record(e.to_string()),
                                 }
                             }
                         }
@@ -495,6 +537,18 @@ fn name(p: &Path) -> String {
         .into_owned()
 }
 fn main() -> eframe::Result<()> {
+    let _ = diagnostics::write(&format!(
+        "Starting QuickTagger {} on {} {} | {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::current_exe().unwrap_or_default().display()
+    ));
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        let _ = diagnostics::write(&format!("Panic: {p}"));
+        previous(p);
+    }));
     #[cfg(target_os = "macos")]
     {
         let path = std::env::var_os("PATH").unwrap_or_default();

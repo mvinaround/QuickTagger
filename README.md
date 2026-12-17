@@ -33,3 +33,7 @@ Install stable Rust and the platform's native build tools. Run `cargo build --re
 
 For missing artists, check the files in the library and open **Batch tools → Find missing artists by title**. The review lists exact-title catalogue matches with artist and album. Select the intended performer for ambiguous titles and save the reviewed choices together. Existing artists are skipped. If the title tag is empty, the lookup uses the filename stem.
 
+
+Batch processing saves local repairs first, reviews missing artists, and writes catalogue fields before the artwork pass reads the saved tags. Activity history shows each stage.
+
+Open **Activity history → Open diagnostic log** for the timestamped local log. On Windows it lives at %LOCALAPPDATA%\QuickTagger\logs\quicktagger.log. On macOS it lives at ~/Library/Logs/QuickTagger/logs/quicktagger.log. It records local media paths, operations and errors, omits URLs, and retains the previous log after rotation.
