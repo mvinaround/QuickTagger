@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod diagnostics;
 mod media;
+mod rename;
 mod review;
 mod setup;
 use eframe::egui::{self, Color32, RichText};
@@ -21,6 +22,7 @@ enum Page {
     Download,
 }
 enum Event {
+    Renamed(PathBuf, PathBuf),
     BatchReview(Vec<review::Row>, review::Online),
     ToolsChecked(Vec<String>),
     SetupProgress(String),
@@ -160,6 +162,25 @@ impl Desk {
                             Change::Edit(self.fields.clone()),
                         );
                     }
+                    if ui.button("Save and rename").clicked() {
+                        let path = self.files[i].0.clone();
+                        let fields = self.fields.clone();
+                        self.stop();
+                        self.job(ctx, move |tx| {
+                            match media::apply(&path, &Change::Edit(fields)) {
+                                Ok(_) => {
+                                    let _ = tx.send(Event::Saved(path.clone()));
+                                    review::rename_one(path, &tx);
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Event::Log(format!(
+                                        "Save failed: {} · {e:#}",
+                                        path.display()
+                                    )));
+                                }
+                            }
+                        });
+                    }
                 } else {
                     ui.label("Add a track to edit its tags.");
                 }
@@ -190,6 +211,7 @@ impl Desk {
                     "Fill missing album, genre and track from iTunes",
                 );
                 ui.checkbox(&mut self.rules.artwork, "Fetch matching album artwork");
+                ui.checkbox(&mut self.rules.rename, "Rename last: Artist - Title.ext");
                 ui.add_space(10.);
                 if ui
                     .add_enabled(
@@ -198,6 +220,7 @@ impl Desk {
                                 || self.rules.infer
                                 || self.rules.comments
                                 || self.rules.lookup
+                                || self.rules.rename
                                 || self.rules.artwork),
                         egui::Button::new("Apply checked options"),
                     )
@@ -334,6 +357,18 @@ impl eframe::App for Desk {
                     }
                 }
                 Event::Log(s) => self.record(s),
+                Event::Renamed(old, new) => {
+                    for (p, _) in &mut self.files {
+                        if *p == old {
+                            *p = new.clone();
+                        }
+                    }
+                    if let Some(i) = self.focus {
+                        if self.files[i].0 == new {
+                            self.focus(i);
+                        }
+                    }
+                }
                 Event::Review(rows) => self.review = rows,
                 Event::BatchReview(rows, online) => {
                     self.review = rows;
@@ -341,7 +376,7 @@ impl eframe::App for Desk {
                 }
                 Event::Saved(p) => {
                     if let Some(i) = self.focus {
-                        if self.files[i].0 == p {
+                        if self.files[i].0 == p && p.exists() {
                             self.focus(i);
                         }
                     }
@@ -580,6 +615,7 @@ fn main() -> eframe::Result<()> {
             let mut desk = Desk {
                 directory: if downloads.is_dir() { downloads } else { home },
                 rules: Rules {
+                    rename: true,
                     spaces: true,
                     infer: true,
                     ..Default::default()

@@ -52,7 +52,22 @@ fn candidates(paths: Vec<PathBuf>, tx: &Sender<Event>) -> Vec<Row> {
     )));
     rows
 }
+pub fn rename_one(path: PathBuf, tx: &Sender<Event>) {
+    let message = match crate::rename::from_tags(&path) {
+        Ok(new) if path.as_os_str() == new.as_os_str() => {
+            format!("Filename already correct: {}", path.display())
+        }
+        Ok(new) => {
+            let message = format!("Renamed {} → {}", path.display(), new.display());
+            let _ = tx.send(Event::Renamed(path, new));
+            message
+        }
+        Err(e) => format!("Rename skipped: {} · {e:#}", path.display()),
+    };
+    let _ = tx.send(Event::Log(message));
+}
 pub struct Online {
+    pub rename: bool,
     pub paths: Vec<PathBuf>,
     pub lookup: bool,
     pub artwork: bool,
@@ -95,12 +110,17 @@ impl Online {
             );
         }
         if self.artwork {
-            phase(paths, Change::Artwork, "Artwork", tx);
+            phase(paths.clone(), Change::Artwork, "Artwork", tx);
+        }
+        if self.rename {
+            for path in paths {
+                rename_one(path, tx);
+            }
         }
     }
 }
 pub fn batch(paths: Vec<PathBuf>, mut rules: media::Rules, tx: Sender<Event>) {
-    let (lookup, artwork) = (rules.lookup, rules.artwork);
+    let (lookup, artwork, rename) = (rules.lookup, rules.artwork, rules.rename);
     rules.lookup = false;
     rules.artwork = false;
     let paths = if rules.infer || rules.comments || rules.spaces {
@@ -109,10 +129,16 @@ pub fn batch(paths: Vec<PathBuf>, mut rules: media::Rules, tx: Sender<Event>) {
         paths
     };
     if !lookup && !artwork {
+        if rename {
+            for path in paths {
+                rename_one(path, &tx);
+            }
+        }
         return;
     }
     let rows = candidates(paths.clone(), &tx);
     let online = Online {
+        rename,
         paths,
         lookup,
         artwork,
@@ -144,6 +170,7 @@ impl Desk {
             {
                 let rows = std::mem::take(&mut self.review);
                 let online = self.online.take();
+                let rename_only = online.is_none() && self.rules.rename;
                 self.stop();
                 self.job(ctx, move |tx| {
                     for row in rows {
@@ -159,6 +186,9 @@ impl Desk {
                         let msg = match result {
                             Ok(_) => {
                                 let _ = tx.send(Event::Saved(row.path.clone()));
+                                if rename_only {
+                                    rename_one(row.path.clone(), &tx);
+                                }
                                 format!("Saved {} · {artist}", name(&row.path))
                             }
                             Err(e) => format!("{} · {e:#}", name(&row.path)),
@@ -237,6 +267,7 @@ mod tests {
                 infer: true,
                 lookup: true,
                 artwork: true,
+                rename: true,
                 ..Default::default()
             },
             tx.clone(),
@@ -271,6 +302,8 @@ mod tests {
             },
         )?;
         online.finish(&tx);
+        assert!(!p.exists());
+        let p = dir.path().join("Daft Punk - One More Time.mp3");
         assert_eq!(media::read(&p)?[2], "Discovery");
         assert!(!lofty::read_from_path(&p)?
             .primary_tag()

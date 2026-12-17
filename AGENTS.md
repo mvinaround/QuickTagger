@@ -37,3 +37,5 @@ Run the relevant opt-in checks when changing their workflows:
 On a Mac, run `bash packaging/macos.sh` after the release build to produce `dist/QuickTagger-macOS.zip`. Update README.md when a change affects installation or how users operate the app.
 
 When investigating a reported failure, check the persistent diagnostic log under the platform-specific path in README.md. The artwork pass must read tags from disk after repairs, artist review and catalogue saves.
+
+File renaming runs after the artwork pass, preserves the media extension, and must never replace an existing destination. Keep the library and diagnostic log in sync with a successful rename.

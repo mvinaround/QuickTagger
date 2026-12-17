@@ -42,6 +42,7 @@ pub fn read(path: &Path) -> Result<Fields> {
 }
 #[derive(Clone, Default)]
 pub struct Rules {
+    pub rename: bool,
     pub spaces: bool,
     pub infer: bool,
     pub comments: bool,

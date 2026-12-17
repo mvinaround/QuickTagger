@@ -139,3 +139,37 @@ fn review_batch_missing_artists() -> Result<()> {
     assert_eq!(read(&paths[2])?, existing);
     Ok(())
 }
+
+#[test]
+fn rename_preserves_existing_destination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("source.MP3");
+    ensure!(
+        command("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=0.2",
+                "-metadata",
+                "artist=Band/Name",
+                "-metadata",
+                "title=Song:Title"
+            ])
+            .arg(&path)
+            .status()?
+            .success(),
+        "fixture"
+    );
+    let dest = dir.path().join("Band_Name - Song_Title.MP3");
+    fs::write(&dest, b"existing")?;
+    assert!(crate::rename::from_tags(&path).is_err());
+    assert!(path.exists());
+    assert_eq!(fs::read(&dest)?, b"existing");
+    fs::remove_file(&dest)?;
+    assert_eq!(crate::rename::from_tags(&path)?, dest);
+    assert_eq!(crate::rename::from_tags(&dest)?, dest);
+    Ok(())
+}
