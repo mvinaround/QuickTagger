@@ -38,6 +38,7 @@ enum Event {
     Review(Vec<review::Row>),
     Saved(PathBuf),
     Imported(PathBuf, Fields),
+    RecheckNotice(String),
     Log(String),
     Done,
 }
@@ -454,6 +455,10 @@ impl eframe::App for Desk {
                         self.player.select(p.clone());
                         self.fields = v;
                     }
+                }
+                Event::RecheckNotice(s) => {
+                    self.record(s);
+                    self.history_open = true;
                 }
                 Event::Log(s) => self.record(s),
                 Event::Renamed(old, new) => {

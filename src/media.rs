@@ -57,7 +57,15 @@ pub enum Change {
     Download(Fields),
     Artwork,
     Edit(Fields),
-    MissingArtist { title: String, artist: String },
+    Recheck {
+        original: Fields,
+        title: String,
+        artist: String,
+    },
+    MissingArtist {
+        title: String,
+        artist: String,
+    },
     Fix(Rules),
     Strip,
 }
@@ -226,7 +234,10 @@ fn apply_staged(path: &Path, change: &Change) -> Result<String> {
                     || matches!(change, Change::MissingArtist { .. })));
         let migrate = primary == TagType::Id3v2
             && (cleanup
-                || matches!(change, Change::Edit(_) | Change::MissingArtist { .. })
+                || matches!(
+                    change,
+                    Change::Edit(_) | Change::Recheck { .. } | Change::MissingArtist { .. }
+                )
                 || matches!(change,Change::Fix(r) if r.comments || r.infer));
         let legacy = file.tag(TagType::Id3v1).filter(|_| migrate).cloned();
         if file.primary_tag().is_none() {
@@ -242,6 +253,18 @@ fn apply_staged(path: &Path, change: &Change) -> Result<String> {
         }
         match change {
             Change::Edit(v) | Change::Download(v) => values = v.clone(),
+            Change::Recheck {
+                original,
+                title,
+                artist,
+            } => {
+                ensure!(
+                    &values == original,
+                    "Track changed since recheck. Run Force recheck again."
+                );
+                values[0] = title.clone();
+                values[1] = artist.clone();
+            }
             Change::MissingArtist { title, artist } => {
                 let mut inferred = values.clone();
                 crate::filename::infer(path, &mut inferred);
@@ -291,6 +314,11 @@ fn apply_staged(path: &Path, change: &Change) -> Result<String> {
             Change::Strip => unreachable!(),
         }
         for (k, v) in keys().into_iter().zip(values.iter().cloned()) {
+            if matches!(change, Change::Recheck { .. })
+                && !matches!(k, ItemKey::TrackArtist | ItemKey::TrackTitle)
+            {
+                continue;
+            }
             if matches!(change, Change::Artwork)
                 || (matches!(change, Change::MissingArtist { .. })
                     && !matches!(

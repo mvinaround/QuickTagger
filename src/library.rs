@@ -348,6 +348,7 @@ impl Desk {
             return;
         }
         ui.separator();
+        let mut recheck = None;
         let mut selected = None;
         let mut sort = None;
         let mut toggle_all = None;
@@ -466,6 +467,7 @@ impl Desk {
                                     let color = if col == 1 { INK } else { MUTED };
                                     ui.add(
                                         egui::Label::new(RichText::new(text).color(color))
+                                            .selectable(false)
                                             .truncate(),
                                     )
                                     .on_hover_text(
@@ -478,6 +480,18 @@ impl Desk {
                                 });
                             }
                             let response = row.response();
+                            if ready && response.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if ready {
+                                response.context_menu(|ui|{
+                                    ui.weak(t.column(4));
+                                    if ui.button("Force recheck").on_hover_text("Read tags again and search for artists by title, even if an artist is set. Review before saving.").clicked(){
+                                        recheck=Some(t.path.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
                             if check_clicked {
                                 self.confirm = false;
                             } else if ready && response.clicked() {
@@ -486,6 +500,13 @@ impl Desk {
                         });
                     });
             });
+        if let Some(path) = recheck {
+            self.stop();
+            self.flag(&path, "Queued");
+            self.job(ctx, "Rechecking", move |tx| {
+                super::review::recheck(path, tx)
+            });
+        }
         if let Some(all) = toggle_all {
             for &i in &self.order {
                 self.files[i].checked = all;
@@ -568,6 +589,107 @@ mod tests {
         assert_eq!(app.files[0].path, Path::new("one"));
         app.clear_tracks(false);
         assert!(app.files.is_empty() && app.focus.is_none() && app.fields[0].is_empty());
+    }
+
+    #[test]
+    fn clicking_details_text_focuses_track_without_checking_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.wav");
+        assert!(crate::media::command("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc=d=1"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        for label in [
+            "Example title",
+            "Example artist",
+            "Example album",
+            "sample.wav",
+            "Ready",
+            "Rock",
+            "wav",
+        ] {
+            let mut app = Desk {
+                hide_panel: true,
+                ..Default::default()
+            };
+            app.files.push(Track {
+                path: path.clone(),
+                checked: false,
+                fields: [
+                    "Example title",
+                    "Example artist",
+                    "Example album",
+                    "Rock",
+                    "1",
+                ]
+                .map(String::from),
+                status: "Ready",
+            });
+            let ctx = egui::Context::default();
+            let frame = |app: &mut Desk, events| {
+                ctx.run(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1400., 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| app.workspace(ctx, true),
+                )
+            };
+            frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + vec2(5., 6.)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.focus, Some(0), "clicked {label}");
+            assert_eq!(app.player.path, path);
+            assert!(!app.files[0].checked);
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            let menu = frame(&mut app, vec![]);
+            assert!(
+                menu.shapes.iter().any(
+                    |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Force recheck")
+                ),
+                "no menu on {label}"
+            );
+        }
     }
 
     #[test]

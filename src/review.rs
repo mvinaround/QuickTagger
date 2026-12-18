@@ -6,6 +6,7 @@ pub struct Row {
     album: String,
     artists: Vec<(String, String)>,
     pub(crate) choice: Option<usize>,
+    original: Option<media::Fields>,
 }
 
 fn artist_matches(query: &str, artist: &str, album: &str) -> bool {
@@ -30,6 +31,50 @@ impl Row {
 pub fn find(paths: Vec<PathBuf>, library: Vec<PathBuf>, tx: Sender<Event>) {
     let rows = candidates(paths, &library, true, &tx);
     let _ = tx.send(Event::Review(rows));
+}
+pub fn recheck(path: PathBuf, tx: Sender<Event>) {
+    let _ = tx.send(Event::Progress("Rechecking", 0, 1, Some(path.clone())));
+    let _ = tx.send(Event::Log(format!("Force recheck · {}", path.display())));
+    let result = (|| -> anyhow::Result<Row> {
+        let original = media::read(&path)?;
+        let mut fields = original.clone();
+        crate::filename::infer(&path, &mut fields);
+        let title = fields[0].trim().to_owned();
+        let mut artists = media::artists_by_title(&title)?;
+        if !fields[1].is_empty()
+            && fields[1] != original[1]
+            && !artists.iter().any(|(a, _)| a == &fields[1])
+        {
+            artists.insert(0, (fields[1].clone(), "From file tags and name".into()));
+        }
+        Ok(Row {
+            path: path.clone(),
+            title,
+            album: original[2].clone(),
+            artists,
+            choice: None,
+            original: Some(original),
+        })
+    })();
+    match result {
+        Ok(row) if !row.artists.is_empty() => {
+            let _ = tx.send(Event::Review(vec![row]));
+        }
+        other => {
+            let (status, message) = match other {
+                Ok(row) => (
+                    "Skipped",
+                    format!("No exact artist matches for {}", row.title),
+                ),
+                Err(e) => ("Error", format!("Recheck failed: {e:#}")),
+            };
+            let _ = tx.send(Event::Flag(path.clone(), status));
+            let _ = tx.send(Event::RecheckNotice(format!(
+                "{} · {message}",
+                path.display()
+            )));
+        }
+    }
 }
 struct Reference {
     duration: std::time::Duration,
@@ -77,6 +122,7 @@ fn candidates(
                 && (inferred[0] != fields[0] || inferred[1] != fields[1])
             {
                 rows.push(Row {
+                    original: None,
                     path: path.clone(),
                     title: inferred[0].clone(),
                     album: fields[2].clone(),
@@ -115,6 +161,7 @@ fn candidates(
             } else {
                 let choice = (artists.len() == 1).then_some(0);
                 rows.push(Row {
+                    original: None,
                     path: path.clone(),
                     title,
                     album: fields[2].clone(),
@@ -306,13 +353,18 @@ impl Desk {
                             continue;
                         };
                         let artist = row.artists[i].0.clone();
-                        let result = media::apply(
-                            &row.path,
-                            &Change::MissingArtist {
+                        let change = match row.original {
+                            Some(original) => Change::Recheck {
+                                original,
                                 title: row.title,
                                 artist: artist.clone(),
                             },
-                        );
+                            None => Change::MissingArtist {
+                                title: row.title,
+                                artist: artist.clone(),
+                            },
+                        };
+                        let result = media::apply(&row.path, &change);
                         let msg = match result {
                             Ok(_) => {
                                 let _ = tx.send(Event::Saved(row.path.clone()));
@@ -372,6 +424,16 @@ impl Desk {
                         }
                     });
                     ui.weak(row.path.display().to_string());
+                    if let Some(original) = &row.original {
+                        ui.label(format!(
+                            "Current artist: {}   ·   Choose a match below to save.",
+                            if original[1].is_empty() {
+                                "(missing)"
+                            } else {
+                                &original[1]
+                            }
+                        ));
+                    }
                     if !show_all {
                         if let Some((artist, album)) = row.artists.iter().find(|(artist, album)| {
                             self.review_search.matches(artist) || self.review_search.matches(album)
@@ -483,10 +545,61 @@ mod tests {
     use anyhow::{ensure, Context, Result};
     use lofty::file::TaggedFileExt;
     #[test]
+    #[ignore = "uses the live catalogue and FFmpeg"]
+    fn force_recheck_existing_artist() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("sample.mp3");
+        ensure!(media::command("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=d=1",
+                "-metadata",
+                "title=One More Time",
+                "-metadata",
+                "artist=Incorrect"
+            ])
+            .arg(&path)
+            .status()?
+            .success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        recheck(path.clone(), tx);
+        let row = rx
+            .into_iter()
+            .find_map(|e| match e {
+                Event::Review(mut rows) => rows.pop(),
+                Event::RecheckNotice(s) => panic!("{s}"),
+                _ => None,
+            })
+            .context("missing review")?;
+        assert!(row.choice.is_none());
+        assert_eq!(media::read(&path)?[1], "Incorrect");
+        let artist = row
+            .artists
+            .iter()
+            .find(|(a, _)| a == "Daft Punk")
+            .context("no match")?
+            .0
+            .clone();
+        let change = Change::Recheck {
+            original: row.original.unwrap(),
+            title: row.title,
+            artist,
+        };
+        media::apply(&path, &change)?;
+        assert_eq!(media::read(&path)?[1], "Daft Punk");
+        assert!(media::apply(&path, &change).is_err());
+        Ok(())
+    }
+    #[test]
     fn typing_in_dropdown_and_pressing_enter_selects_filtered_artist() {
         use eframe::egui::{self, Event};
         let mut app = Desk::default();
         app.review.push(Row {
+            original: None,
             path: "song.wav".into(),
             title: "Track".into(),
             album: String::new(),
@@ -564,6 +677,7 @@ mod tests {
     #[test]
     fn review_search_matches_track_and_candidate_albums() {
         let row = Row {
+            original: None,
             path: "song.mp3".into(),
             title: "One More Time".into(),
             album: "Compilation".into(),

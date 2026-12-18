@@ -27,11 +27,12 @@ Open **Settings > Media tools…** to reinstall or update later. QuickTagger sto
 ## Using the library
 
 - **Downloader** accepts a single media URL. Choose the output directory and format. The completed file appears in the library. MP3, FLAC and WAV extract audio. MP4 downloads video with available audio. Converting lossy audio to FLAC or WAV preserves the decoded audio quality.
-- **Library** imports files individually or from a folder's top level. Click a filename to edit it. Checkboxes select the targets for batch tools. Library membership lasts for the current session.
+- **Library** imports files individually or from a folder's top level. Click any cell in a track row to focus it in the editor and player. Checkboxes select the targets for batch tools. Library membership lasts for the current session.
 - **Tag editor** changes the selected file's title, artist, album, genre and track number. Save track writes the edit to disk.
 - **Batch tools** can normalize whitespace, fill missing fields from filenames, remove comments, and search the iTunes catalogue for missing album, genre, track number and cover art. Online lookup sends the relevant artist, title or album to Apple. Track lookup requires a matching artist and title, plus album when present. Artwork-only lookup can match by artist and album. Activity history reports missing matches and per-file errors.
 - **Remove all tags** removes supported tag blocks and embedded cover art after confirmation. Audio/video stream properties remain. Each edit is staged in a sibling temporary file and checked before replacement.
 - Click a details heading to sort or drag its divider to resize. You can scroll, search and sort during a job without changing its targets. Status shows each track's task or outcome. The top right estimates progress for the current stage. Open **Activity** for details.
+- Right-click a track and choose **Force recheck** to search the catalogue again by title even when the file already has an artist. Choose a candidate and save, or cancel to keep the file unchanged. The current rename setting applies on save.
 - **Clear list** unloads the entire library and resets the search. **Remove checked** unloads only visible checked tracks. Neither deletes files. Save pending edits first.
 - Double-click a track to play it. The bottom player shows embedded artwork and has previous/next, ten-second skips, a seek bar, loop, mute and volume. Space toggles playback outside text fields. Use **Video** for MP4.
 - **Trim** lets you set start and end times in seconds or use the playhead. Preview the selection and export a new file in the original format. FFmpeg re-encodes the selection. Existing files are never overwritten.

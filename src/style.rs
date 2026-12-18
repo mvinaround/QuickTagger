@@ -111,7 +111,11 @@ pub fn badge(ui: &mut egui::Ui, label: &str) {
         ui.spacing_mut().item_spacing.x = 5.;
         let (rect, _) = ui.allocate_exact_size(vec2(6., 6.), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 2.8, color);
-        ui.add(egui::Label::new(RichText::new(label).color(color).size(11.5)).truncate())
-            .on_hover_text(label);
+        ui.add(
+            egui::Label::new(RichText::new(label).color(color).size(11.5))
+                .selectable(false)
+                .truncate(),
+        )
+        .on_hover_text(label);
     });
 }
