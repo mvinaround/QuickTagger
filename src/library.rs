@@ -386,22 +386,43 @@ impl Desk {
                         for (index, label) in HEADERS.iter().enumerate() {
                             header.col(|ui| {
                                 let active = self.sort == Some(index);
-                                let icon = if !active {
-                                    ""
-                                } else if self.descending {
-                                    " ↓"
+                                let (rect, response) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 22.),
+                                    egui::Sense::click(),
+                                );
+                                let color = if active || response.hovered() {
+                                    ACCENT
                                 } else {
-                                    " ↑"
+                                    MUTED
                                 };
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!("{label}{icon}"))
-                                                .size(12.)
-                                                .color(if active { ACCENT } else { MUTED }),
-                                        )
-                                        .frame(false),
-                                    )
+                                let label_rect = rect.shrink2(vec2(2., 0.));
+                                let mut clip = label_rect;
+                                if active {
+                                    clip.max.x -= 14.;
+                                    let center =
+                                        egui::pos2(label_rect.right() - 6., label_rect.center().y);
+                                    let dy = if self.descending { 3. } else { -3. };
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![
+                                            center + vec2(-4., -dy),
+                                            center + vec2(4., -dy),
+                                            center + vec2(0., dy),
+                                        ],
+                                        color,
+                                        egui::Stroke::NONE,
+                                    ));
+                                }
+                                ui.painter()
+                                    .with_clip_rect(ui.clip_rect().intersect(clip))
+                                    .text(
+                                        label_rect.left_center(),
+                                        egui::Align2::LEFT_CENTER,
+                                        *label,
+                                        egui::FontId::proportional(12.),
+                                        color,
+                                    );
+                                if response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
                                     sort = Some(index);

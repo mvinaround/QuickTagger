@@ -52,6 +52,8 @@ In the library, **All**, **None** and batch operations apply to visible results.
 
 ## Repair downloaded and numbered tracks
 
+Open an artist dropdown and type to search its candidates by artist or album. Enter selects the first match for your query. Escape keeps the previous choice.
+
 Use **Play** beside a review title to hear the local file while choosing an artist. Selecting another track switches playback and keeps your choices. Pause from the row or use the shared bottom player to seek and stop. Saving or cancelling also stops playback.
 
 Use **Batch tools → Apply checked options** to repair existing files. QuickTagger reads numbered filenames such as `02 - Wham! - Last Christmas (Official Video).mp3` as track 2, artist Wham!, title Last Christmas. It retains meaningful version and remix labels.

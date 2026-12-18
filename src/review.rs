@@ -7,6 +7,14 @@ pub struct Row {
     artists: Vec<(String, String)>,
     pub(crate) choice: Option<usize>,
 }
+
+fn artist_matches(query: &str, artist: &str, album: &str) -> bool {
+    let text = format!("{artist} {album}").to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
 impl Row {
     fn matches_track(&self, search: &crate::search::Search) -> bool {
         search.matches(&self.title) || search.matches(&self.album)
@@ -345,6 +353,7 @@ impl Desk {
         if visible == 0 && self.review_search.valid() {
             ui.label("No matches. Try a different search or clear the filter.");
         }
+        let mut picker_open = false;
         scroll.show(ui, |ui| {
             for row in &mut self.review {
                 if !row.matches(&self.review_search) {
@@ -370,8 +379,11 @@ impl Desk {
                             ui.label(format!("Match · {artist} · {album}"));
                         }
                     }
+                    let width = ui.available_width().min(490.);
                     egui::ComboBox::from_id_salt("artist")
-                        .width(ui.available_width().min(490.))
+                        .width(width)
+                        .height(274.)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .truncate()
                         .selected_text(
                             row.choice
@@ -379,25 +391,86 @@ impl Desk {
                                 .unwrap_or("Skip / choose artist"),
                         )
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut row.choice, None, "Skip this track");
-                            for (i, (artist, album)) in row.artists.iter().enumerate() {
-                                if !show_all
-                                    && !self.review_search.matches(artist)
-                                    && !self.review_search.matches(album)
-                                {
-                                    continue;
+                            picker_open = true;
+                            let opening = self
+                                .artist_filter
+                                .as_ref()
+                                .is_none_or(|(path, _)| path != &row.path);
+                            if opening {
+                                self.artist_filter = Some((row.path.clone(), String::new()));
+                            }
+                            let query = &mut self.artist_filter.as_mut().unwrap().1;
+                            let field = ui.add(
+                                egui::TextEdit::singleline(query)
+                                    .hint_text("Search artist or album")
+                                    .desired_width((width - 18.).max(80.))
+                                    .char_limit(256),
+                            );
+                            if opening {
+                                field.request_focus();
+                            }
+                            let enter =
+                                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let mut selected = false;
+                            if ui
+                                .selectable_value(&mut row.choice, None, "Skip this track")
+                                .clicked()
+                            {
+                                selected = true;
+                            }
+                            let mut options = egui::ScrollArea::vertical()
+                                .id_salt("matches")
+                                .max_height(192.);
+                            if opening || field.changed() {
+                                options = options.vertical_scroll_offset(0.);
+                            }
+                            options.show(ui, |ui| {
+                                let mut found = false;
+                                for (i, (artist, album)) in row.artists.iter().enumerate() {
+                                    if query.trim().is_empty() {
+                                        if !show_all
+                                            && !self.review_search.matches(artist)
+                                            && !self.review_search.matches(album)
+                                        {
+                                            continue;
+                                        }
+                                    } else if !artist_matches(query, artist, album) {
+                                        continue;
+                                    }
+                                    if enter && !found && !query.trim().is_empty() {
+                                        row.choice = Some(i);
+                                        selected = true;
+                                    }
+                                    found = true;
+                                    if ui
+                                        .selectable_value(
+                                            &mut row.choice,
+                                            Some(i),
+                                            format!("{artist} · {album}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        selected = true;
+                                    }
                                 }
-                                ui.selectable_value(
-                                    &mut row.choice,
-                                    Some(i),
-                                    format!("{artist} · {album}"),
-                                );
+                                if !found {
+                                    ui.weak("No matching artists or albums");
+                                }
+                            });
+                            if selected {
+                                field.surrender_focus();
+                                ui.memory_mut(|m| m.close_popup());
+                            } else if enter {
+                                field.request_focus();
                             }
                         });
                     ui.separator();
                 });
             }
         });
+        if !picker_open {
+            self.artist_filter = None;
+        }
         if let Some(path) = toggle {
             self.toggle_track(path);
         }
@@ -409,6 +482,85 @@ mod tests {
     use super::*;
     use anyhow::{ensure, Context, Result};
     use lofty::file::TaggedFileExt;
+    #[test]
+    fn typing_in_dropdown_and_pressing_enter_selects_filtered_artist() {
+        use eframe::egui::{self, Event};
+        let mut app = Desk::default();
+        app.review.push(Row {
+            path: "song.wav".into(),
+            title: "Track".into(),
+            album: String::new(),
+            artists: vec![
+                ("First Artist".into(), "Demo".into()),
+                ("Dean Martin".into(), "Classic Christmas".into()),
+            ],
+            choice: Some(0),
+        });
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Desk, events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 700.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.workspace(ctx, false),
+            )
+        };
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "First Artist" => {
+                    Some(t.pos + egui::vec2(5., 5.))
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        frame(&mut app, vec![Event::Text("mart class".into())]);
+        assert_eq!(app.artist_filter.as_ref().unwrap().1, "mart class");
+        assert_eq!(app.review[0].choice, Some(0));
+        frame(
+            &mut app,
+            vec![Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert_eq!(app.review[0].choice, Some(1));
+    }
+    #[test]
+    fn picker_filters_by_artist_and_album() {
+        assert!(artist_matches(
+            "class MART",
+            "Dean Martin",
+            "Classic Christmas"
+        ));
+        assert!(artist_matches("BUBL", "Michael Bublé", "Christmas"));
+        assert!(!artist_matches("Dean", "Other", "Christmas"));
+    }
     #[test]
     fn review_search_matches_track_and_candidate_albums() {
         let row = Row {

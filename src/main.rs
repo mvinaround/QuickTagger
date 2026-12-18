@@ -58,6 +58,7 @@ impl Track {
 struct Desk {
     library_search: search::Search,
     review_search: search::Search,
+    artist_filter: Option<(PathBuf, String)>,
     online: Option<review::Online>,
     missing: Vec<String>,
     setup_open: bool,
