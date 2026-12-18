@@ -9,7 +9,7 @@ use lofty::{
 use serde_json::Value;
 use std::{
     fs,
-    io::{Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -402,7 +402,17 @@ fn apply_staged(path: &Path, change: &Change) -> Result<String> {
 pub fn command(name: &str) -> Command {
     crate::setup::raw_command(&crate::setup::resolve(name))
 }
+#[cfg(test)]
 pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
+    download_item(url, fmt, dir, None, |_| {})
+}
+pub fn download_item(
+    url: &str,
+    fmt: &str,
+    dir: &Path,
+    index: Option<usize>,
+    mut progress: impl FnMut(u8),
+) -> Result<PathBuf> {
     let parsed = url::Url::parse(url)?;
     ensure!(
         matches!(parsed.scheme(), "http" | "https"),
@@ -417,9 +427,21 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
     }) {
         cmd.arg("--ffmpeg-location").arg(bin);
     }
+    if let Some(n) = index {
+        cmd.args(["--yes-playlist", "--playlist-items", &n.to_string()]);
+    } else {
+        cmd.arg("--no-playlist");
+    }
     cmd.args([
         "--ignore-config",
-        "--no-playlist",
+        "--no-simulate",
+        "--progress",
+        "--newline",
+        "--no-colors",
+        "--progress-delta",
+        "0.25",
+        "--progress-template",
+        "download:QT:%(progress._percent_str)s",
         "--no-overwrites",
         "--windows-filenames",
         "--encoding",
@@ -451,20 +473,42 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
             "0",
         ]);
     }
-    let out = cmd
+    use std::process::Stdio;
+    let errors = tempfile::tempfile()?;
+    let mut child = cmd
         .arg("--")
         .arg(url)
-        .output()
-        .context("Could not launch yt-dlp. Install it and add it to PATH")?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(errors.try_clone()?)
+        .spawn()
+        .context("Could not launch yt-dlp")?;
+    let mut info = None;
+    progress(0);
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let mut last = 0;
+    for line in output.lines().map_while(Result::ok) {
+        if let Some(percent) = line.strip_prefix("QT:") {
+            if let Ok(p) = percent.trim().trim_end_matches('%').parse::<f32>() {
+                let p = (p as u8).min(99);
+                if p != last {
+                    progress(p);
+                    last = p;
+                }
+            }
+        } else if line.starts_with('{') {
+            info = Some(serde_json::from_str::<Value>(&line));
+        }
     }
-    let info: Value = serde_json::from_str(
-        std::str::from_utf8(&out.stdout)?
-            .lines()
-            .last()
-            .context("No download path returned")?,
-    )?;
+    if !child.wait()?.success() {
+        use std::io::Seek;
+        let mut errors = errors;
+        errors.rewind()?;
+        let mut text = String::new();
+        errors.take(16384).read_to_string(&mut text)?;
+        bail!("yt-dlp: {}", text.trim());
+    }
+    let info = info.context("No download path returned")??;
     let p = PathBuf::from(
         info["filepath"]
             .as_str()
@@ -498,6 +542,7 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
             dest.display()
         )
     })?;
+    progress(100);
     Ok(dest)
 }
 

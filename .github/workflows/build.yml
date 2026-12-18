@@ -10,6 +10,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+      - name: Package per-user Windows installer
+        shell: pwsh
+        run: ./packaging/windows.ps1
       - name: Set up FFmpeg for media tests
         shell: pwsh
         run: |
@@ -20,6 +23,11 @@ jobs:
         with:
           name: QuickTagger-Windows-x64
           path: target/release/quicktagger.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickTagger-Windows-Installer
+          path: dist/QuickTagger-Windows-x64.msi
+          if-no-files-found: error
   macos:
     needs: windows
     runs-on: macos-latest

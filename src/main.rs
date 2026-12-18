@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod checks;
 mod diagnostics;
+mod downloads;
 mod filename;
 mod library;
 mod media;
@@ -36,6 +38,7 @@ enum Event {
     SetupProgress(String),
     SetupFinished(Result<(), String>),
     Review(Vec<review::Row>),
+    Confirmed(PathBuf),
     Saved(PathBuf),
     Imported(PathBuf, Fields),
     RecheckNotice(String),
@@ -57,6 +60,10 @@ impl Track {
 }
 #[derive(Default)]
 struct Desk {
+    checks: checks::Checks,
+    downloads: downloads::Downloads,
+    busy: std::collections::HashSet<PathBuf>,
+    confirmed: std::collections::HashSet<PathBuf>,
     library_search: search::Search,
     review_search: search::Search,
     artist_filter: Option<(PathBuf, String)>,
@@ -180,7 +187,11 @@ impl Desk {
                 let _ = tx.send(Event::Progress("Importing files", i, total, None));
                 match media::read(&p) {
                     Ok(v) => {
-                        let _ = tx.send(Event::Imported(p, v));
+                        let previous = checks::previous(&p);
+                        let _ = tx.send(Event::Imported(p.clone(), v));
+                        if let Some(status) = previous {
+                            let _ = tx.send(Event::Flag(p, status));
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(Event::Log(format!("{} · {e}", p.display())));
@@ -204,6 +215,11 @@ impl Desk {
                     ui.add(egui::Label::new(name(&self.files[i].path)).truncate())
                         .on_hover_text(self.files[i].path.display().to_string());
                     ui.add_space(12.);
+                    let locked = self.checks.contains(&self.files[i].path);
+                    if locked {
+                        ui.weak("Check pending for this track");
+                        ui.disable();
+                    }
                     for (label, v) in LABELS.iter().zip(&mut self.fields) {
                         ui.label(*label);
                         ui.add(
@@ -262,84 +278,85 @@ impl Desk {
                     )
                     .clicked()
                 {
-                    let selected = paths.clone();
-                    let library = self.library_paths();
-                    self.stop();
-                    self.queue(&selected);
-                    self.job(ctx, "Matching artists", move |tx| {
-                        review::find(selected, library, tx)
-                    });
+                    self.enqueue(paths.clone(), false);
+                    ctx.request_repaint();
                 }
-                ui.add_space(12.);
-                ui.checkbox(&mut self.rules.spaces, "Clean up whitespace");
-                ui.checkbox(
-                    &mut self.rules.infer,
-                    "Repair artist, title and track from filenames",
-                );
-                ui.checkbox(&mut self.rules.comments, "Remove comments");
-                ui.checkbox(
-                    &mut self.rules.clean_download,
-                    "Clean yt-dlp tags and remove web metadata",
-                );
-                ui.checkbox(
-                    &mut self.rules.lookup,
-                    "Fill missing album, genre and track from iTunes",
-                );
-                ui.checkbox(&mut self.rules.artwork, "Fetch matching album artwork");
-                ui.checkbox(&mut self.rules.rename, "Rename last: Artist - Title.ext");
-                ui.add_space(10.);
-                if ui
-                    .add_enabled(
-                        !paths.is_empty()
-                            && (self.rules.spaces
-                                || self.rules.infer
-                                || self.rules.comments
-                                || self.rules.clean_download
-                                || self.rules.lookup
-                                || self.rules.rename
-                                || self.rules.artwork),
-                        style::primary("Apply checked options"),
-                    )
-                    .clicked()
-                {
-                    self.stop();
-                    let rules = self.rules.clone();
-                    let selected = paths.clone();
-                    let library = self.library_paths();
-                    self.queue(&selected);
-                    self.job(ctx, "Preparing batch", move |tx| {
-                        review::batch(selected, library, rules, tx)
-                    });
+                let conflict = paths.iter().any(|p| self.checks.contains(p));
+                if conflict {
+                    ui.weak("Finish or review pending checks before changing these files.");
                 }
-                ui.add_space(22.);
-                ui.separator();
-                ui.heading("Remove tags");
-                ui.label("Erase supported tags and embedded artwork from checked tracks.");
-                if ui
-                    .add_enabled(!paths.is_empty(), egui::Button::new("Remove all tags…"))
-                    .clicked()
-                {
-                    self.confirm = true;
-                }
-                if self.confirm {
-                    ui.label(format!(
-                        "Permanently remove tags from {} files?",
-                        paths.len()
-                    ));
-                    ui.horizontal(|ui| {
-                        if ui.button("Confirm removal").clicked() {
-                            self.confirm = false;
-                            self.apply(ctx, paths, Change::Strip);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.confirm = false;
-                        }
-                    });
-                }
+                ui.add_enabled_ui(!conflict, |ui| {
+                    ui.add_space(12.);
+                    ui.checkbox(&mut self.rules.spaces, "Clean up whitespace");
+                    ui.checkbox(
+                        &mut self.rules.infer,
+                        "Repair artist, title and track from filenames",
+                    );
+                    ui.checkbox(&mut self.rules.comments, "Remove comments");
+                    ui.checkbox(
+                        &mut self.rules.clean_download,
+                        "Clean yt-dlp tags and remove web metadata",
+                    );
+                    ui.checkbox(
+                        &mut self.rules.lookup,
+                        "Fill missing album, genre and track from iTunes",
+                    );
+                    ui.checkbox(&mut self.rules.artwork, "Fetch matching album artwork");
+                    ui.checkbox(&mut self.rules.rename, "Rename last: Artist - Title.ext");
+                    ui.add_space(10.);
+                    if ui
+                        .add_enabled(
+                            !paths.is_empty()
+                                && (self.rules.spaces
+                                    || self.rules.infer
+                                    || self.rules.comments
+                                    || self.rules.clean_download
+                                    || self.rules.lookup
+                                    || self.rules.rename
+                                    || self.rules.artwork),
+                            style::primary("Apply checked options"),
+                        )
+                        .clicked()
+                    {
+                        self.stop();
+                        let rules = self.rules.clone();
+                        let selected = paths.clone();
+                        let library = self.library_paths();
+                        self.queue(&selected);
+                        self.job(ctx, "Preparing batch", move |tx| {
+                            review::batch(selected, library, rules, tx)
+                        });
+                    }
+                    ui.add_space(22.);
+                    ui.separator();
+                    ui.heading("Remove tags");
+                    ui.label("Erase supported tags and embedded artwork from checked tracks.");
+                    if ui
+                        .add_enabled(!paths.is_empty(), egui::Button::new("Remove all tags…"))
+                        .clicked()
+                    {
+                        self.confirm = true;
+                    }
+                    if self.confirm {
+                        ui.label(format!(
+                            "Permanently remove tags from {} files?",
+                            paths.len()
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui.button("Confirm removal").clicked() {
+                                self.confirm = false;
+                                self.apply(ctx, paths, Change::Strip);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.confirm = false;
+                            }
+                        });
+                    }
+                });
             }
             Page::Download => {
                 ui.heading("Download media");
-                ui.label("Track or video URL");
+                ui.label("Track, video or playlist URL");
                 ui.add(egui::TextEdit::singleline(&mut self.url).desired_width(f32::INFINITY));
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
@@ -360,7 +377,7 @@ impl Desk {
                 if ui
                     .add_enabled(
                         !self.url.trim().is_empty(),
-                        style::primary("\u{e902}  Download to library"),
+                        style::primary("\u{e902}  Queue download"),
                     )
                     .clicked()
                 {
@@ -368,26 +385,22 @@ impl Desk {
                     let dir = self.directory.clone();
                     let fmt = FORMATS[self.fmt];
                     self.record(format!("Download requested: {fmt} into {}", dir.display()));
-                    self.job(ctx, "Downloading media", move |tx| {
-                        match media::download(&url, fmt, &dir) {
-                            Ok(p) => match media::read(&p) {
-                                Ok(v) => {
-                                    let _ =
-                                        tx.send(Event::Log(format!("Downloaded {}", p.display())));
-                                    let _ = tx.send(Event::Imported(p, v));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(Event::Log(format!(
-                                        "Downloaded {} but could not read tags: {e}",
-                                        p.display()
-                                    )));
-                                }
-                            },
-                            Err(e) => {
-                                let _ = tx.send(Event::Log(format!("Download failed · {e:#}")));
-                            }
-                        }
-                    });
+                    self.downloads
+                        .requests
+                        .push_back(downloads::Request { url, fmt, dir });
+                    self.url.clear();
+                    ctx.request_repaint();
+                }
+                if self.downloads.running() {
+                    ui.label(format!(
+                        "{} additional URLs queued",
+                        self.downloads.requests.len()
+                    ));
+                }
+                if !self.downloads.failed.is_empty()
+                    && ui.button("Dismiss failed downloads").clicked()
+                {
+                    self.downloads.failed.clear();
                 }
             }
         }
@@ -402,7 +415,8 @@ impl eframe::App for Desk {
         if self.worker.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
-        let events: Vec<_> = self.worker.iter().flat_map(|rx| rx.try_iter()).collect();
+        let mut events: Vec<_> = self.worker.iter().flat_map(|rx| rx.try_iter()).collect();
+        events.extend(self.poll_downloads(ctx));
         for e in events {
             match e {
                 Event::Progress(label, n, total, path) => {
@@ -461,7 +475,16 @@ impl eframe::App for Desk {
                     self.history_open = true;
                 }
                 Event::Log(s) => self.record(s),
+                Event::Confirmed(p) => {
+                    self.confirmed.insert(p);
+                }
                 Event::Renamed(old, new) => {
+                    if self.busy.remove(&old) {
+                        self.busy.insert(new.clone());
+                    }
+                    if self.confirmed.remove(&old) {
+                        self.confirmed.insert(new.clone());
+                    }
                     if let Some(t) = self.files.iter_mut().find(|t| t.path == old) {
                         t.path = new.clone();
                     }
@@ -497,10 +520,31 @@ impl eframe::App for Desk {
                 }
                 Event::Done => {
                     self.worker = None;
+                    self.busy.clear();
+                    for path in self.confirmed.drain() {
+                        checks::remember(&path, "Checked");
+                        if let Some(t) = self
+                            .files
+                            .iter_mut()
+                            .find(|t| t.path == path && t.status == "Done")
+                        {
+                            t.status = "Checked";
+                        }
+                    }
                     for track in &mut self.files {
+                        if self.checks.contains(&track.path) {
+                            continue;
+                        }
                         if !matches!(
                             track.status,
-                            "Ready" | "Review" | "Error" | "Skipped" | "Done"
+                            "Ready"
+                                | "Review"
+                                | "Error"
+                                | "Skipped"
+                                | "Done"
+                                | "Checked"
+                                | "No match"
+                                | "100%"
                         ) {
                             track.status = "Done";
                         }
@@ -511,6 +555,7 @@ impl eframe::App for Desk {
                 }
             }
         }
+        self.poll_checks(ctx);
         let ready = self.worker.is_none() && self.review.is_empty() && !self.setup_open;
         self.header(ctx);
         self.player_bar(ctx);
@@ -614,7 +659,30 @@ fn main() -> eframe::Result<()> {
                 },
                 ..Desk::default()
             };
-            desk.job(&cc.egui_ctx, "Checking tools", |tx| {
+            let open = std::env::args_os()
+                .skip(1)
+                .map(PathBuf::from)
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .is_some_and(|e| FORMATS.iter().any(|fmt| e.eq_ignore_ascii_case(fmt)))
+                })
+                .collect::<Vec<_>>();
+            desk.job(&cc.egui_ctx, "Checking tools", move |tx| {
+                for path in open {
+                    match media::read(&path) {
+                        Ok(v) => {
+                            let _ = tx.send(Event::Imported(path.clone(), v));
+                            if let Some(status) = checks::previous(&path) {
+                                let _ = tx.send(Event::Flag(path, status));
+                            }
+                        }
+                        Err(e) => {
+                            let _ =
+                                tx.send(Event::Log(format!("Cannot open {}: {e}", path.display())));
+                        }
+                    }
+                }
                 let _ = tx.send(Event::ToolsChecked(setup::missing()));
             });
             Ok(Box::new(desk))

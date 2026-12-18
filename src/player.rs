@@ -280,6 +280,7 @@ impl Desk {
             self.order
                 .iter()
                 .filter_map(|&i| self.files.get(i))
+                .filter(|t| !self.busy.contains(&t.path))
                 .map(|t| t.path.clone())
                 .collect()
         } else {
@@ -317,7 +318,8 @@ impl Desk {
             self.record(error);
             self.history_open = true;
         }
-        let enabled = self.worker.is_none() && !self.setup_open && self.player.duration > 0.;
+        let enabled =
+            !self.busy.contains(&self.player.path) && !self.setup_open && self.player.duration > 0.;
         if enabled && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space))
         {
             self.player.toggle();
@@ -329,19 +331,19 @@ impl Desk {
                     .inner_margin(egui::Margin::symmetric(14, 9)),
             )
             .show(ctx, |ui| {
-                let wide = ui.available_width() > 690.;
+                let wide = ui.available_width() >= 760.;
                 ui.horizontal(|ui| {
                     self.player.artwork(ui, if wide { 68. } else { 51. });
                     let info = if wide {
-                        (ui.available_width() * 0.28).min(286.)
+                        (ui.available_width() * 0.26).clamp(166., 270.)
                     } else {
                         ui.available_width()
                     };
                     ui.allocate_ui_with_layout(
-                        vec2(info, 44.),
+                        vec2(info, 46.),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_max_width(info);
+                            ui.set_width(info);
                             let title = if self.player.path.as_os_str().is_empty() {
                                 "No track selected"
                             } else {
@@ -395,6 +397,11 @@ impl Desk {
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
+                let tools = if self.player.is_video() { 264. } else { 203. };
+                let spare = (ui.available_width() - tools - 233.).max(0.);
+                if spare > 0. {
+                    ui.add_space(spare * 0.42);
+                }
                 if transport_button(ui, "Previous", false) {
                     self.adjacent(-1);
                 }
@@ -426,6 +433,9 @@ impl Desk {
                     egui::RichText::new("\u{e912}").size(17.),
                 )
                 .on_hover_text("Loop");
+                if spare > 0. {
+                    ui.add_space(spare * 0.58);
+                }
                 if ui
                     .button(
                         egui::RichText::new(if self.player.muted {

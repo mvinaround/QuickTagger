@@ -28,6 +28,7 @@ impl Row {
                 .any(|(artist, album)| search.matches(artist) || search.matches(album))
     }
 }
+#[cfg(test)]
 pub fn find(paths: Vec<PathBuf>, library: Vec<PathBuf>, tx: Sender<Event>) {
     let rows = candidates(paths, &library, true, &tx);
     let _ = tx.send(Event::Review(rows));
@@ -63,11 +64,14 @@ pub fn recheck(path: PathBuf, tx: Sender<Event>) {
         other => {
             let (status, message) = match other {
                 Ok(row) => (
-                    "Skipped",
+                    "No match",
                     format!("No exact artist matches for {}", row.title),
                 ),
                 Err(e) => ("Error", format!("Recheck failed: {e:#}")),
             };
+            if status == "No match" {
+                crate::checks::remember(&path, status);
+            }
             let _ = tx.send(Event::Flag(path.clone(), status));
             let _ = tx.send(Event::RecheckNotice(format!(
                 "{} · {message}",
@@ -99,15 +103,38 @@ fn references(library: &[PathBuf]) -> HashMap<String, Vec<Reference>> {
     }
     index
 }
+pub fn queued_find(paths: Vec<PathBuf>, library: Vec<PathBuf>, tx: &Sender<Event>) {
+    let mut fresh = Vec::new();
+    for p in paths {
+        if let Some(status) = crate::checks::previous(&p) {
+            let _ = tx.send(Event::Flag(p, status));
+        } else {
+            fresh.push(p);
+        }
+    }
+    if !fresh.is_empty() {
+        scan(fresh, &library, true, tx, true);
+    }
+}
 fn candidates(
     paths: Vec<PathBuf>,
     library: &[PathBuf],
     allow_online: bool,
     tx: &Sender<Event>,
 ) -> Vec<Row> {
+    scan(paths, library, allow_online, tx, false)
+}
+fn scan(
+    paths: Vec<PathBuf>,
+    library: &[PathBuf],
+    allow_online: bool,
+    tx: &Sender<Event>,
+    stream: bool,
+) -> Vec<Row> {
     let index = references(library);
     let mut cache = HashMap::new();
     let mut rows = Vec::new();
+    let mut matches = 0;
     let mut filled = 0;
     let total = paths.len();
     for (i, path) in paths.into_iter().enumerate() {
@@ -180,14 +207,36 @@ fn candidates(
         } else {
             "Done"
         };
-        let _ = tx.send(Event::Flag(path.clone(), status));
+        if status == "Review" {
+            matches += 1;
+        }
+        if stream && status == "Review" {
+            let _ = tx.send(Event::Review(vec![rows.pop().unwrap()]));
+        } else {
+            let status = if stream {
+                match status {
+                    "Skipped" => "No match",
+                    "Done" => "Checked",
+                    other => other,
+                }
+            } else {
+                status
+            };
+            if !stream && status == "Done" {
+                let _ = tx.send(Event::Confirmed(path.clone()));
+            }
+            if stream && matches!(status, "Checked" | "No match") {
+                crate::checks::remember(&path, status);
+            }
+            let _ = tx.send(Event::Flag(path.clone(), status));
+        }
         if let Err(e) = result {
             let _ = tx.send(Event::Log(format!("{} · {e:#}", name(&path))));
         }
     }
     let _ = tx.send(Event::Log(format!(
         "{} tracks with artist matches. {filled} already had an artist.",
-        rows.len()
+        matches
     )));
     rows
 }
@@ -343,6 +392,10 @@ impl Desk {
                 let online = self.online.take();
                 let rename_only = online.is_none() && self.rules.rename;
                 self.stop();
+                self.busy.extend(rows.iter().map(|r| r.path.clone()));
+                if let Some(batch) = &online {
+                    self.busy.extend(batch.paths.iter().cloned());
+                }
                 self.job(ctx, "Saving choices", move |tx| {
                     let total = rows.len();
                     for (n, row) in rows.into_iter().enumerate() {
@@ -368,6 +421,7 @@ impl Desk {
                         let msg = match result {
                             Ok(_) => {
                                 let _ = tx.send(Event::Saved(row.path.clone()));
+                                let _ = tx.send(Event::Confirmed(row.path.clone()));
                                 if rename_only {
                                     rename_one(row.path.clone(), &tx);
                                 }
@@ -385,10 +439,23 @@ impl Desk {
                     }
                 });
             }
+            if self.online.is_none()
+                && ui
+                    .button("Back to library")
+                    .on_hover_text("Keep your choices for later")
+                    .clicked()
+            {
+                self.stop();
+                self.review.append(&mut self.checks.results);
+                self.checks.results = std::mem::take(&mut self.review);
+                if let Some(i) = self.focus {
+                    self.player.select(self.files[i].path.clone());
+                }
+            }
             if ui.button("Cancel").clicked() {
                 self.stop();
                 for t in &mut self.files {
-                    if t.status == "Review" {
+                    if t.status == "Review" && self.review.iter().any(|r| r.path == t.path) {
                         t.status = "Skipped";
                     }
                 }

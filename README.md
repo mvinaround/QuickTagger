@@ -12,7 +12,9 @@ Windows screenshots use sample data. Colours follow the [DJ TechSane palette](ht
 
 ## Windows
 
-Run `quicktagger.exe` from the Windows build artifact.
+Download **QuickTagger-Windows-x64.msi** from [Releases](https://github.com/mvinaround/QuickTagger/releases/latest) to install for your Windows account. The installer adds a Start menu shortcut and **Open with QuickTagger** for MP3, FLAC, WAV and MP4 files without changing your default player. On Windows 11, look under **Show more options** or **Open with**. Uninstall from Windows Settings → Apps → Installed apps.
+
+The standalone EXE runs without installing and also accepts file paths on the command line. The Windows builds are unsigned.
 
 ## macOS
 
@@ -24,9 +26,17 @@ QuickTagger checks yt-dlp, FFmpeg, FFprobe and FFplay on startup. If a tool is m
 
 Open **Settings > Media tools…** to reinstall or update later. QuickTagger stores its own tools under `%LOCALAPPDATA%\QuickTagger\tools` on Windows and `~/Library/Application Support/QuickTagger/tools` on macOS. Downloads come from the yt-dlp GitHub releases, Gyan's Windows FFmpeg release builds, and Martin Riedl's macOS FFmpeg release builds.
 
+## Background checks
+
+Select tracks and click **Queue checks** to find missing artists. You can add more tracks, browse, play, import and edit other files while the queue runs. **Force recheck** always requests a fresh search, even for an existing artist. Checks run in order. Duplicate pending requests are ignored.
+
+Open **Review (N)** when ready. **Back to library** keeps your selections while you work. New results wait for the next review. Pending checks and unsaved choices last for the current session.
+
+**Checked** means an artist was already present or a reviewed match was saved. **No match** means the lookup completed without a match. QuickTagger remembers both locally in the app data folder under `checks-v1`, keyed by a hash of path, size and modification time. The history adds no tags to media files. A file change or external move triggers a fresh check next time. Explicit batch edits still run when requested.
+
 ## Using the library
 
-- **Downloader** accepts a single media URL. Choose the output directory and format. The completed file appears in the library. MP3, FLAC and WAV extract audio. MP4 downloads video with available audio. Converting lossy audio to FLAC or WAV preserves the decoded audio quality.
+- **Download** accepts media and playlist URLs. Choose a destination and format, then click **Queue download**. You can queue another URL while the current one runs. Playlist files go into a subfolder named after the playlist. Pending entries appear below local files with progress percentages. Completed entries load their tags from disk. If one entry fails, check **Activity** for the reason. Remaining entries continue and existing files are never overwritten. Use only media you have permission to download.
 - **Library** imports files individually or from a folder's top level. Click any cell in a track row to focus it in the editor and player. Checkboxes select the targets for batch tools. Library membership lasts for the current session.
 - **Tag editor** changes the selected file's title, artist, album, genre and track number. Save track writes the edit to disk.
 - **Batch tools** can normalize whitespace, fill missing fields from filenames, remove comments, and search the iTunes catalogue for missing album, genre, track number and cover art. Online lookup sends the relevant artist, title or album to Apple. Track lookup requires a matching artist and title, plus album when present. Artwork-only lookup can match by artist and album. Activity history reports missing matches and per-file errors.

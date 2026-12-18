@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="QuickTagger" Language="1033" Version="$(var.Version)"
+           Manufacturer="TechSane" UpgradeCode="5752D674-E87B-45E3-9208-158293A8E10F">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of QuickTagger is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="QuickTagger.exe" SourceFile="$(var.Executable)"/>
+    <Property Id="ARPPRODUCTICON" Value="QuickTagger.exe"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Programs" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="QuickTagger">
+            <Component Id="QuickTaggerApp" Guid="DC362C28-3426-4187-A8BA-29E06B3AA4C1" Win64="yes">
+              <File Id="AppExe" Name="QuickTagger.exe" Source="$(var.Executable)"/>
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="QuickTagger" Target="[#AppExe]" WorkingDirectory="INSTALLFOLDER" Icon="QuickTagger.exe"/>
+              <RegistryValue Root="HKCU" Key="Software\TechSane\QuickTagger" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
+              <RegistryKey Root="HKCU" Key="Software\Classes\Applications\QuickTagger.exe">
+                <RegistryValue Name="FriendlyAppName" Type="string" Value="QuickTagger"/>
+                <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/>
+              </RegistryKey>
+              <RegistryKey Root="HKCU" Key="Software\Classes\TechSane.QuickTagger.Media">
+                <RegistryValue Type="string" Value="QuickTagger media"/>
+                <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#AppExe]&quot;,0"/>
+                <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/>
+              </RegistryKey>
+              <?foreach ext in mp3;flac;wav;mp4 ?>
+                <RegistryValue Root="HKCU" Key="Software\Classes\Applications\QuickTagger.exe\SupportedTypes" Name=".$(var.ext)" Type="string" Value=""/>
+                <RegistryValue Root="HKCU" Key="Software\Classes\.$(var.ext)\OpenWithProgids" Name="TechSane.QuickTagger.Media" Type="string" Value=""/>
+                <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.$(var.ext)\shell\QuickTagger">
+                  <RegistryValue Type="string" Value="Open with QuickTagger"/>
+                  <RegistryValue Name="Icon" Type="string" Value="&quot;[#AppExe]&quot;,0"/>
+                  <RegistryValue Key="command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/>
+                </RegistryKey>
+              <?endforeach?>
+              <RemoveFolder Id="RemoveEmptyPrograms" Directory="Programs" On="uninstall"/>
+              <RemoveFolder Id="RemoveQuickTagger" Directory="INSTALLFOLDER" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+    </Directory>
+    <Feature Id="Main" Title="QuickTagger" Level="1">
+      <ComponentRef Id="QuickTaggerApp"/>
+    </Feature>
+  </Product>
+</Wix>

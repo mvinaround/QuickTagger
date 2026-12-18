@@ -102,9 +102,9 @@ pub fn brand(ui: &mut egui::Ui) {
 pub fn badge(ui: &mut egui::Ui, label: &str) {
     let color = match label {
         "Ready" | "Queued" => MUTED,
-        "Review" | "Skipped" => AMBER,
+        "Review" | "No match" | "Skipped" => AMBER,
         "Error" => Color32::LIGHT_RED,
-        "Done" | "Playing" => CYAN,
+        "Done" | "Checked" | "Playing" => CYAN,
         _ => Color32::from_rgb(255, 140, 182),
     };
     ui.horizontal(|ui| {

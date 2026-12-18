@@ -43,6 +43,7 @@ impl Desk {
     }
     pub fn queue(&mut self, paths: &[PathBuf]) {
         for path in paths {
+            self.busy.insert(path.clone());
             self.flag(path, "Queued");
         }
     }
@@ -75,7 +76,9 @@ impl Desk {
                         ui.separator();
                         if ui
                             .add_enabled(
-                                self.worker.is_none() && self.review.is_empty(),
+                                self.worker.is_none()
+                                    && self.review.is_empty()
+                                    && !self.downloads.running(),
                                 egui::Button::new("Media tools…"),
                             )
                             .clicked()
@@ -129,6 +132,15 @@ impl Desk {
                                             .min(0.9),
                                         )
                                     }
+                                } else if self.downloads.running() {
+                                    self.downloads.progress()
+                                } else if self.checks.left() > 0 {
+                                    let left = self.checks.left();
+                                    let total = self.checks.total;
+                                    (
+                                        format!("Checking   {} / {total}", total - left + 1),
+                                        (total as f32 - left as f32 + 0.5) / total as f32,
+                                    )
                                 } else if !self.review.is_empty() {
                                     let count =
                                         self.review.iter().filter(|r| r.choice.is_some()).count();
@@ -169,7 +181,11 @@ impl Desk {
                                         .desired_width(width)
                                         .desired_height(4.)
                                         .fill(color)
-                                        .animate(self.worker.is_some()),
+                                        .animate(
+                                            self.worker.is_some()
+                                                || self.checks.left() > 0
+                                                || self.downloads.running(),
+                                        ),
                                 );
                             },
                         );
@@ -262,7 +278,10 @@ impl Desk {
             }
             if ui
                 .add_enabled(
-                    ready && !self.files.is_empty(),
+                    ready
+                        && !self.files.is_empty()
+                        && self.checks.left() == 0
+                        && self.checks.results.is_empty(),
                     egui::Button::new("\u{e90f}  Clear list"),
                 )
                 .on_hover_text("Unload all tracks, including hidden rows. Files stay on disk.")
@@ -314,6 +333,8 @@ impl Desk {
             .filter(|&&i| self.files[i].checked)
             .count();
         let mut remove = false;
+        let mut enqueue = false;
+        let mut open_review = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -325,7 +346,7 @@ impl Desk {
             );
             for (label, value) in [("All", true), ("None", false)] {
                 if ui
-                    .add_enabled(ready, egui::Button::new(label).small())
+                    .add_enabled(!self.setup_open, egui::Button::new(label).small())
                     .clicked()
                 {
                     for &i in &self.order {
@@ -334,14 +355,33 @@ impl Desk {
                     self.confirm = false;
                 }
             }
-            remove = ui
-                .add_enabled(
-                    ready && checked > 0,
-                    egui::Button::new("Remove checked").small(),
-                )
+            enqueue = ui.add_enabled(checked > 0 && !self.setup_open, egui::Button::new("Queue checks").small())
+                .on_hover_text("Look up missing artists on visible checked tracks. Skip unchanged completed checks.")
+                .clicked();
+            let count = self.checks.results.len();
+            if count > 0 {
+                open_review = ui.add_enabled(ready, primary(format!("Review ({count})"))).clicked();
+            }
+            if self.checks.left() > 0 {
+                ui.label(format!("{} pending", self.checks.left()));
+            }
+            let can_remove = ready && checked > 0 && !self.order.iter().any(|&i| {
+                self.files[i].checked && self.checks.contains(&self.files[i].path)
+            });
+            remove = ui.add_enabled(can_remove, egui::Button::new("Remove checked").small())
                 .on_hover_text("Unload checked tracks in this view only. Files stay on disk.")
                 .clicked();
         });
+        if enqueue {
+            self.enqueue(self.selected(), false);
+            ctx.request_repaint();
+        }
+        if open_review {
+            self.review = std::mem::take(&mut self.checks.results);
+            self.review_search = Default::default();
+            self.player.select(self.review[0].path.clone());
+            return;
+        }
         if remove {
             self.clear_tracks(true);
             ctx.request_repaint();
@@ -380,7 +420,7 @@ impl Desk {
                             let mixed = checked > 0 && !all;
                             if ui
                                 .add_enabled(
-                                    ready,
+                                    !self.setup_open,
                                     egui::Checkbox::without_text(&mut all).indeterminate(mixed),
                                 )
                                 .changed()
@@ -437,7 +477,18 @@ impl Desk {
                         }
                     })
                     .body(|body| {
-                        body.rows(29., self.order.len(), |mut row| {
+                        let rows=self.order.len()+self.downloads.rows.len()+self.downloads.failed.len();
+                        body.rows(29., rows, |mut row| {
+                            if row.index()>=self.order.len(){
+                                let n=row.index()-self.order.len();
+                                let d=self.downloads.rows.get(n).unwrap_or_else(||&self.downloads.failed[n-self.downloads.rows.len()]);
+                                row.col(|_|{});
+                                row.col(|ui|badge(ui,&d.status));
+                                for value in [d.title.as_str(),"",d.album.as_str(),"","","",d.fmt]{
+                                    row.col(|ui|{ui.add(egui::Label::new(value).selectable(false).truncate()).on_hover_text(value);});
+                                }
+                                return;
+                            }
                             let index = self.order[row.index()];
                             let t = &mut self.files[index];
                             row.set_selected(self.focus == Some(index));
@@ -445,7 +496,7 @@ impl Desk {
                             row.col(|ui| {
                                 check_clicked = ui
                                     .add_enabled(
-                                        ready,
+                                        !self.setup_open,
                                         egui::Checkbox::without_text(&mut t.checked),
                                     )
                                     .changed();
@@ -480,32 +531,34 @@ impl Desk {
                                 });
                             }
                             let response = row.response();
-                            if ready && response.hovered() {
+                            let selectable = !self.setup_open && !self.busy.contains(&t.path);
+                            if selectable && response.hovered() {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if ready {
-                                response.context_menu(|ui|{
+                            if !self.setup_open {
+                                response.context_menu(|ui| {
                                     ui.weak(t.column(4));
-                                    if ui.button("Force recheck").on_hover_text("Read tags again and search for artists by title, even if an artist is set. Review before saving.").clicked(){
-                                        recheck=Some(t.path.clone());
+                                    let available = selectable && !self.checks.contains(&t.path);
+                                    if ui.add_enabled(available, egui::Button::new("Force recheck"))
+                                        .on_hover_text("Queue a fresh artist lookup even if already checked. Review before saving.")
+                                        .clicked()
+                                    {
+                                        recheck = Some(t.path.clone());
                                         ui.close_menu();
                                     }
                                 });
                             }
                             if check_clicked {
                                 self.confirm = false;
-                            } else if ready && response.clicked() {
+                            } else if selectable && response.clicked() {
                                 selected = Some((index, response.double_clicked()));
                             }
                         });
                     });
             });
         if let Some(path) = recheck {
-            self.stop();
-            self.flag(&path, "Queued");
-            self.job(ctx, "Rechecking", move |tx| {
-                super::review::recheck(path, tx)
-            });
+            self.enqueue(vec![path], true);
+            ctx.request_repaint();
         }
         if let Some(all) = toggle_all {
             for &i in &self.order {
@@ -523,7 +576,11 @@ impl Desk {
                 self.toggle_track(self.files[index].path.clone());
             }
         }
-        if self.order.is_empty() && height > 110. {
+        if self.order.is_empty()
+            && self.downloads.rows.is_empty()
+            && self.downloads.failed.is_empty()
+            && height > 110.
+        {
             let center = ui.max_rect().center() + vec2(0., 35.);
             let label = if self.files.is_empty() {
                 "Add files or a folder to start"
@@ -558,7 +615,7 @@ impl Desk {
             .frame(egui::Frame::new().fill(BASE).inner_margin(13))
             .show(ctx, |ui| {
                 if self.review.is_empty() {
-                    self.library(ui, ctx, ready);
+                    self.library(ui, ctx, ready && self.worker.is_none());
                 } else {
                     self.artist_review(ui, ctx);
                 }
