@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 pub const TOOLS: [&str; 4] = ["yt-dlp", "ffmpeg", "ffprobe", "ffplay"];
-fn root() -> Result<PathBuf> {
+pub fn app_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     let base = PathBuf::from(
         std::env::var_os("LOCALAPPDATA").context("Missing local application data folder")?,
@@ -18,7 +18,10 @@ fn root() -> Result<PathBuf> {
     #[cfg(not(windows))]
     let base = PathBuf::from(std::env::var_os("HOME").context("Missing home folder")?)
         .join("Library/Application Support");
-    Ok(base.join("QuickTagger/tools"))
+    Ok(base.join("QuickTagger"))
+}
+fn root() -> Result<PathBuf> {
+    Ok(app_dir()?.join("tools"))
 }
 fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)

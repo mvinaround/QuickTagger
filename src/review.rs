@@ -3,8 +3,21 @@ use std::collections::HashMap;
 pub struct Row {
     path: PathBuf,
     title: String,
+    album: String,
     artists: Vec<(String, String)>,
     choice: Option<usize>,
+}
+impl Row {
+    fn matches_track(&self, search: &crate::search::Search) -> bool {
+        search.matches(&self.title) || search.matches(&self.album)
+    }
+    fn matches(&self, search: &crate::search::Search) -> bool {
+        self.matches_track(search)
+            || self
+                .artists
+                .iter()
+                .any(|(artist, album)| search.matches(artist) || search.matches(album))
+    }
 }
 pub fn find(paths: Vec<PathBuf>, library: Vec<PathBuf>, tx: Sender<Event>) {
     let rows = candidates(paths, &library, true, &tx);
@@ -54,6 +67,7 @@ fn candidates(
                 rows.push(Row {
                     path: path.clone(),
                     title: inferred[0].clone(),
+                    album: fields[2].clone(),
                     artists: vec![(inferred[1].clone(), "From file tags and name".into())],
                     choice: Some(0),
                 });
@@ -91,6 +105,7 @@ fn candidates(
                 rows.push(Row {
                     path: path.clone(),
                     title,
+                    album: fields[2].clone(),
                     artists,
                     choice,
                 });
@@ -213,18 +228,24 @@ pub fn batch(
 impl Desk {
     pub fn artist_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Review artists and titles");
-        ui.label(
-            "Check the proposed tags. Choose a performer where several artists share the title.",
-        );
+        let changed = self
+            .review_search
+            .show(ui, "Search tracks, albums or artists");
+        let visible = self
+            .review
+            .iter()
+            .filter(|r| r.matches(&self.review_search))
+            .count();
         let count = self.review.iter().filter(|r| r.choice.is_some()).count();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{visible} / {} tracks", self.review.len()));
             if ui
                 .add_enabled(
-                    count > 0 || self.online.is_some(),
+                    self.review_search.valid() && (count > 0 || self.online.is_some()),
                     egui::Button::new(if self.online.is_some() {
-                        format!("Save {count} tracks and continue")
+                        format!("Save all {count} choices and continue")
                     } else {
-                        format!("Save {count} tracks")
+                        format!("Save all {count} choices")
                     }),
                 )
                 .clicked()
@@ -269,8 +290,19 @@ impl Desk {
         });
         ui.separator();
         let mut toggle = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt("review_rows");
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        if visible == 0 && self.review_search.valid() {
+            ui.label("No matches. Try a different search or clear the filter.");
+        }
+        scroll.show(ui, |ui| {
             for row in &mut self.review {
+                if !row.matches(&self.review_search) {
+                    continue;
+                }
+                let show_all = row.matches_track(&self.review_search);
                 ui.push_id(&row.path, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let active = self.playing == row.path;
@@ -278,9 +310,21 @@ impl Desk {
                             toggle = Some(row.path.clone());
                         }
                         ui.strong(&row.title);
+                        if !row.album.is_empty() {
+                            ui.weak(&row.album);
+                        }
                     });
                     ui.weak(row.path.display().to_string());
+                    if !show_all {
+                        if let Some((artist, album)) = row.artists.iter().find(|(artist, album)| {
+                            self.review_search.matches(artist) || self.review_search.matches(album)
+                        }) {
+                            ui.label(format!("Match · {artist} · {album}"));
+                        }
+                    }
                     egui::ComboBox::from_id_salt("artist")
+                        .width(ui.available_width().min(490.))
+                        .truncate()
                         .selected_text(
                             row.choice
                                 .map(|i| row.artists[i].0.as_str())
@@ -289,6 +333,12 @@ impl Desk {
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut row.choice, None, "Skip this track");
                             for (i, (artist, album)) in row.artists.iter().enumerate() {
+                                if !show_all
+                                    && !self.review_search.matches(artist)
+                                    && !self.review_search.matches(album)
+                                {
+                                    continue;
+                                }
                                 ui.selectable_value(
                                     &mut row.choice,
                                     Some(i),
@@ -315,6 +365,24 @@ mod tests {
     use super::*;
     use anyhow::{ensure, Context, Result};
     use lofty::file::TaggedFileExt;
+    #[test]
+    fn review_search_matches_track_and_candidate_albums() {
+        let row = Row {
+            path: "song.mp3".into(),
+            title: "One More Time".into(),
+            album: "Compilation".into(),
+            artists: vec![
+                ("First".into(), "Other".into()),
+                ("Daft Punk".into(), "Discovery".into()),
+            ],
+            choice: Some(1),
+        };
+        for pattern in ["^one more", "^compilation$", "disco.*y$", "daft|winter"] {
+            assert!(row.matches(&crate::search::Search::with_regex(pattern)));
+        }
+        assert!(!row.matches(&crate::search::Search::with_regex("^no match$")));
+        assert_eq!(row.choice, Some(1));
+    }
 
     #[test]
     #[ignore = "uses the live catalogue, cover service and FFmpeg"]

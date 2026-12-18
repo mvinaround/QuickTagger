@@ -31,6 +31,14 @@ Install stable Rust and the platform's native build tools. Run `cargo build --re
 
 `cargo test --locked` exercises tag repair, comment cleanup, manual edits, tag stripping and media decoding for all four formats using FFmpeg-generated fixtures. For a downloader integration test, set `QUICKTAGGER_TEST_URL` to an HTTP URL serving a short MP4 fixture and run `cargo test download_all_formats -- --ignored`.
 
+## Search and display
+
+Use the header's **UI** menu to change the whole interface from 75% to 200%. QuickTagger starts at 150% and remembers the selected scale on this computer.
+
+Search the library or artist review by title, album or artist. Library search also checks filenames. Turn on **Regex** for case-insensitive patterns such as `^Last Christmas$` or `snow|winter`. **Clear** restores the full list.
+
+In the library, **All**, **None** and batch operations apply to visible results. Hidden tracks keep their checkboxes. In review, filtering preserves choices and **Save all** includes choices hidden by the search. A matching candidate album or performer narrows the choices in the dropdown.
+
 ## Repair downloaded and numbered tracks
 
 Use **Play** beside a review title to hear the local file while choosing an artist. Selecting another track switches playback and keeps your choices. Use **Stop** on the row or in the footer to end playback. Saving or cancelling also stops playback.
