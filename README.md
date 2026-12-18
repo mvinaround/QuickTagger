@@ -33,6 +33,8 @@ Install stable Rust and the platform's native build tools. Run `cargo build --re
 
 ## Repair downloaded and numbered tracks
 
+Use **Play** beside a review title to hear the local file while choosing an artist. Selecting another track switches playback and keeps your choices. Use **Stop** on the row or in the footer to end playback. Saving or cancelling also stops playback.
+
 Use **Batch tools → Apply checked options** to repair existing files. QuickTagger reads numbered filenames such as `02 - Wham! - Last Christmas (Official Video).mp3` as track 2, artist Wham!, title Last Christmas. It retains meaningful version and remix labels.
 
 **Clean yt-dlp tags and remove web metadata** targets older downloads with a bracketed YouTube ID. It uses the performer credited in the video title, removes video labels, generic Music genres, web descriptions, upload dates, URLs and comments, and preserves album artwork. New downloads use selected music fields and readable filenames. A destination collision is reported in the activity log.

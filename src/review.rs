@@ -262,15 +262,23 @@ impl Desk {
                 });
             }
             if ui.button("Cancel").clicked() {
+                self.stop();
                 self.review.clear();
                 self.online = None;
             }
         });
         ui.separator();
+        let mut toggle = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for row in &mut self.review {
                 ui.push_id(&row.path, |ui| {
-                    ui.strong(&row.title);
+                    ui.horizontal_wrapped(|ui| {
+                        let active = self.playing == row.path;
+                        if ui.button(if active { "Stop" } else { "Play" }).clicked() {
+                            toggle = Some(row.path.clone());
+                        }
+                        ui.strong(&row.title);
+                    });
                     ui.weak(row.path.display().to_string());
                     egui::ComboBox::from_id_salt("artist")
                         .selected_text(
@@ -292,6 +300,13 @@ impl Desk {
                 });
             }
         });
+        if let Some(path) = toggle {
+            if self.playing == path {
+                self.stop();
+            } else {
+                self.play(path, true);
+            }
+        }
     }
 }
 

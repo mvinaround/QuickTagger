@@ -52,7 +52,7 @@ struct Desk {
     log: Vec<String>,
     worker: Option<Receiver<Event>>,
     player: Option<Child>,
-    playing: String,
+    playing: PathBuf,
     confirm: bool,
 }
 impl Desk {
@@ -93,6 +93,24 @@ impl Desk {
             let _ = tx.send(Event::Done);
             ctx.request_repaint();
         });
+    }
+    fn play(&mut self, path: PathBuf, audio_only: bool) {
+        self.stop();
+        let mut player = media::command("ffplay");
+        player.arg("-autoexit");
+        if audio_only {
+            player.args(["-nodisp", "-vn"]);
+        } else {
+            player.args(["-window_title", "QuickTagger Player"]);
+        }
+        match player.arg("-i").arg(&path).spawn() {
+            Ok(child) => {
+                self.player = Some(child);
+                self.record(format!("Playback started: {}", path.display()));
+                self.playing = path;
+            }
+            Err(e) => self.record(format!("Cannot start ffplay: {e}")),
+        }
     }
     fn stop(&mut self) {
         if let Some(mut p) = self.player.take() {
@@ -202,6 +220,7 @@ impl Desk {
                 {
                     let selected = paths.clone();
                     let library = self.library_paths();
+                    self.stop();
                     self.job(ctx, move |tx| review::find(selected, library, tx));
                 }
                 ui.add_space(12.);
@@ -426,24 +445,12 @@ impl eframe::App for Desk {
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(self.focus.is_some() && ready, egui::Button::new("Play"))
-                    .clicked()
+                if self.review.is_empty()
+                    && ui
+                        .add_enabled(self.focus.is_some() && ready, egui::Button::new("Play"))
+                        .clicked()
                 {
-                    self.stop();
-                    let path = &self.files[self.focus.unwrap()].0;
-                    match media::command("ffplay")
-                        .args(["-autoexit", "-window_title", "QuickTagger Player", "-i"])
-                        .arg(path)
-                        .spawn()
-                    {
-                        Ok(c) => {
-                            self.player = Some(c);
-                            self.playing = name(path);
-                            self.record(format!("Playback started: {}", path.display()));
-                        }
-                        Err(e) => self.record(format!("Cannot start ffplay: {e}")),
-                    }
+                    self.play(self.files[self.focus.unwrap()].0.clone(), false);
                 }
                 if ui
                     .add_enabled(self.player.is_some(), egui::Button::new("Stop"))
@@ -452,7 +459,10 @@ impl eframe::App for Desk {
                     self.stop();
                 }
                 if self.player.is_some() {
-                    ui.label(format!("{}   ·   Space to pause in player", self.playing));
+                    ui.label(format!("Playing · {}", name(&self.playing)));
+                    if self.review.is_empty() {
+                        ui.weak("Space to pause in player");
+                    }
                 }
                 if self.worker.is_some() {
                     ui.spinner();
