@@ -109,7 +109,7 @@ fn review_batch_missing_artists() -> Result<()> {
     existing[1] = "Existing Artist".into();
     apply(&paths[2], &Change::Edit(existing.clone()))?;
     let (tx, rx) = std::sync::mpsc::channel();
-    review::find(paths.clone(), tx);
+    review::find(paths.clone(), vec![], tx);
     let rows = rx
         .into_iter()
         .find_map(|e| {

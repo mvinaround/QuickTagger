@@ -31,8 +31,13 @@ Install stable Rust and the platform's native build tools. Run `cargo build --re
 
 `cargo test --locked` exercises tag repair, comment cleanup, manual edits, tag stripping and media decoding for all four formats using FFmpeg-generated fixtures. For a downloader integration test, set `QUICKTAGGER_TEST_URL` to an HTTP URL serving a short MP4 fixture and run `cargo test download_all_formats -- --ignored`.
 
-For missing artists, check the files in the library and open **Batch tools → Find missing artists by title**. The review lists exact-title catalogue matches with artist and album. Select the intended performer for ambiguous titles and save the reviewed choices together. Existing artists are skipped. If the title tag is empty, the lookup uses the filename stem.
+## Repair downloaded and numbered tracks
 
+Use **Batch tools → Apply checked options** to repair existing files. QuickTagger reads numbered filenames such as `02 - Wham! - Last Christmas (Official Video).mp3` as track 2, artist Wham!, title Last Christmas. It retains meaningful version and remix labels.
+
+**Clean yt-dlp tags and remove web metadata** targets older downloads with a bracketed YouTube ID. It uses the performer credited in the video title, removes video labels, generic Music genres, web descriptions, upload dates, URLs and comments, and preserves album artwork. New downloads use selected music fields and readable filenames. A destination collision is reported in the activity log.
+
+To use a second folder as a reference, add it to the library, click **None**, then add the folder to repair. Only checked files are targets. QuickTagger looks for the same normalized title and a duration within half a second. Review the suggested performers before saving. **Find missing artists and titles** also offers online candidates when a local match is unavailable. Multiple candidates require a choice.
 
 Batch processing saves local repairs first, reviews missing artists, and writes catalogue fields before the artwork pass reads the saved tags. Activity history shows each stage.
 

@@ -4,7 +4,7 @@ use lofty::{
     file::TaggedFileExt,
     picture::{Picture, PictureType},
     prelude::*,
-    tag::{ItemKey, Tag},
+    tag::{ItemKey, Tag, TagType},
 };
 use serde_json::Value;
 use std::{
@@ -28,6 +28,9 @@ fn keys() -> [ItemKey; 5] {
 }
 pub type Fields = [String; 5];
 pub fn read(path: &Path) -> Result<Fields> {
+    Ok(inspect(path)?.0)
+}
+pub fn inspect(path: &Path) -> Result<(Fields, Duration)> {
     let mut values = Fields::default();
     let file = lofty::read_from_path(path)?;
     for (i, key) in keys().iter().enumerate() {
@@ -38,10 +41,11 @@ pub fn read(path: &Path) -> Result<Fields> {
             .unwrap_or_default()
             .to_owned();
     }
-    Ok(values)
+    Ok((values, file.properties().duration()))
 }
 #[derive(Clone, Default)]
 pub struct Rules {
+    pub clean_download: bool,
     pub rename: bool,
     pub spaces: bool,
     pub infer: bool,
@@ -50,35 +54,53 @@ pub struct Rules {
     pub lookup: bool,
 }
 pub enum Change {
+    Download(Fields),
     Artwork,
     Edit(Fields),
     MissingArtist { title: String, artist: String },
     Fix(Rules),
     Strip,
 }
-pub fn search_title(path: &Path, fields: &Fields) -> String {
-    if !fields[0].trim().is_empty() {
-        return fields[0].trim().to_owned();
+fn catalogue(request: ureq::Request) -> Result<Value> {
+    use std::{sync::Mutex, time::Instant};
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    for attempt in 0..3 {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = *last {
+            std::thread::sleep(Duration::from_millis(3200).saturating_sub(at.elapsed()));
+        }
+        *last = Some(Instant::now());
+        drop(last);
+        match request.clone().call() {
+            Ok(response) => return Ok(response.into_json()?),
+            Err(ureq::Error::Status(429, response)) if attempt < 2 => {
+                let delay = response
+                    .header("Retry-After")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(10);
+                if delay > 60 {
+                    bail!("Catalogue busy. Retry after {delay} seconds");
+                }
+                std::thread::sleep(Duration::from_secs(delay));
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    stem.split_once(" - ")
-        .map(|(_, title)| title)
-        .unwrap_or(&stem)
-        .trim()
-        .to_owned()
+    unreachable!()
 }
 pub fn artists_by_title(title: &str) -> Result<Vec<(String, String)>> {
     ensure!(!title.is_empty(), "Title is empty");
-    let response: Value = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .get("https://itunes.apple.com/search")
-        .query("term", title)
-        .query("entity", "song")
-        .query("attribute", "songTerm")
-        .query("limit", "100")
-        .call()?
-        .into_json()?;
+    let title = crate::filename::query_title(title);
+    let response: Value = catalogue(
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .get("https://itunes.apple.com/search")
+            .query("term", title)
+            .query("entity", "song")
+            .query("attribute", "songTerm")
+            .query("limit", "100"),
+    )?;
     let mut artists = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for hit in response["results"]
@@ -92,10 +114,9 @@ pub fn artists_by_title(title: &str) -> Result<Vec<(String, String)>> {
         else {
             continue;
         };
-        if hit["trackName"]
-            .as_str()
-            .is_some_and(|t| t.trim().to_lowercase() == title.trim().to_lowercase())
-            && seen.insert(name.to_lowercase())
+        if hit["trackName"].as_str().is_some_and(|t| {
+            crate::filename::key(crate::filename::query_title(t)) == crate::filename::key(title)
+        }) && seen.insert(name.to_lowercase())
         {
             artists.push((
                 name.to_owned(),
@@ -120,31 +141,35 @@ fn lookup(fields: &Fields, match_track: bool) -> Result<Value> {
     let term = format!(
         "{artist} {}",
         if match_track || album.is_empty() {
-            title
+            crate::filename::query_title(title)
         } else {
             album
         }
     );
-    let json: Value = agent
-        .get("https://itunes.apple.com/search")
-        .query("term", &term)
-        .query("entity", "song")
-        .query("limit", "40")
-        .call()?
-        .into_json()?;
+    let json: Value = catalogue(
+        agent
+            .get("https://itunes.apple.com/search")
+            .query("term", &term)
+            .query("entity", "song")
+            .query("limit", "40"),
+    )?;
     let hits = json["results"]
         .as_array()
         .context("Invalid artwork search response")?;
     let eq = |v: &Value, s: &str| {
         v.as_str()
-            .is_some_and(|x| x.trim().to_lowercase() == s.trim().to_lowercase())
+            .is_some_and(|x| crate::filename::key(x) == crate::filename::key(s))
     };
     let hit = hits
         .iter()
         .find(|v| {
             eq(&v["artistName"], artist)
                 && (album.is_empty() || eq(&v["collectionName"], album))
-                && ((!match_track && !album.is_empty()) || eq(&v["trackName"], title))
+                && ((!match_track && !album.is_empty())
+                    || v["trackName"].as_str().is_some_and(|t| {
+                        crate::filename::key(crate::filename::query_title(t))
+                            == crate::filename::key(crate::filename::query_title(title))
+                    }))
         })
         .context("No matching catalogue entry found")?;
     Ok(hit.clone())
@@ -170,6 +195,10 @@ fn cover(hit: &Value) -> Result<Picture> {
     Ok(pic)
 }
 pub fn apply(path: &Path, change: &Change) -> Result<String> {
+    std::panic::catch_unwind(|| apply_staged(path, change))
+        .map_err(|_| anyhow::anyhow!("Tag writer failed on {}", path.display()))?
+}
+fn apply_staged(path: &Path, change: &Change) -> Result<String> {
     let original = fs::metadata(path)?;
     ensure!(!original.permissions().readonly(), "File is read-only");
     let mut values = read(path)?;
@@ -188,17 +217,40 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
         }
     } else {
         let primary = file.primary_tag_type();
+        let downloaded =
+            crate::filename::video_stem(&path.file_stem().unwrap_or_default().to_string_lossy())
+                .is_some();
+        let cleanup = matches!(change, Change::Download(_))
+            || (downloaded
+                && (matches!(change,Change::Fix(r) if r.clean_download)
+                    || matches!(change, Change::MissingArtist { .. })));
+        let migrate = primary == TagType::Id3v2
+            && (cleanup
+                || matches!(change, Change::Edit(_) | Change::MissingArtist { .. })
+                || matches!(change,Change::Fix(r) if r.comments || r.infer));
+        let legacy = file.tag(TagType::Id3v1).filter(|_| migrate).cloned();
         if file.primary_tag().is_none() {
             file.insert_tag(Tag::new(primary));
         }
         let tag = file.primary_tag_mut().context("Unsupported tag format")?;
+        if let Some(legacy) = &legacy {
+            for item in legacy.items() {
+                if tag.get(item.key()).is_none() {
+                    tag.insert(item.clone());
+                }
+            }
+        }
         match change {
-            Change::Edit(v) => values = v.clone(),
+            Change::Edit(v) | Change::Download(v) => values = v.clone(),
             Change::MissingArtist { title, artist } => {
+                let mut inferred = values.clone();
+                crate::filename::infer(path, &mut inferred);
+                let same_artist_repair = inferred != values && inferred[1] == *artist;
                 ensure!(
-                    values[1].trim().is_empty() && search_title(path, &values) == *title,
+                    (values[1].trim().is_empty() || same_artist_repair) && inferred[0] == *title,
                     "Track changed since lookup"
                 );
+                values = inferred;
                 values[1] = artist.clone();
             }
             Change::Fix(r) => {
@@ -207,15 +259,8 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
                         *v = v.split_whitespace().collect::<Vec<_>>().join(" ");
                     }
                 }
-                if r.infer {
-                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                    let (artist, title) = stem.split_once(" - ").unwrap_or(("", &stem));
-                    if values[0].is_empty() {
-                        values[0] = title.trim().to_owned();
-                    }
-                    if values[1].is_empty() {
-                        values[1] = artist.trim().to_owned();
-                    }
+                if r.infer || cleanup {
+                    crate::filename::infer(path, &mut values);
                 }
                 if r.lookup {
                     match lookup(&values, true) {
@@ -247,7 +292,11 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
         }
         for (k, v) in keys().into_iter().zip(values.iter().cloned()) {
             if matches!(change, Change::Artwork)
-                || (matches!(change, Change::MissingArtist { .. }) && k != ItemKey::TrackArtist)
+                || (matches!(change, Change::MissingArtist { .. })
+                    && !matches!(
+                        k,
+                        ItemKey::TrackArtist | ItemKey::TrackTitle | ItemKey::TrackNumber
+                    ))
             {
                 continue;
             }
@@ -259,6 +308,12 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
         }
         for t in file.tags() {
             let mut t = t.clone();
+            // Older yt-dlp files have a second, byte-limited ID3v1 copy.
+            // Retire it after migrating any unique fields to ID3v2.
+            if t.tag_type() == TagType::Id3v1 && migrate {
+                t.tag_type().remove_from_path(temp.path())?;
+                continue;
+            }
             let secondary_edit = t.tag_type() != primary && matches!(change, Change::Edit(_));
             if secondary_edit {
                 for (k, v) in keys().into_iter().zip(&values) {
@@ -270,10 +325,30 @@ pub fn apply(path: &Path, change: &Change) -> Result<String> {
                     }
                 }
             }
-            if matches!(change,Change::Fix(r) if r.comments) {
+            if cleanup {
+                for key in [
+                    ItemKey::Description,
+                    ItemKey::PodcastDescription,
+                    ItemKey::PodcastUrl,
+                    ItemKey::EncoderSoftware,
+                    ItemKey::RecordingDate,
+                ] {
+                    t.remove_key(&key);
+                }
+                t.retain(|item|!matches!(item.key(),ItemKey::Unknown(s) if matches!(s.to_lowercase().as_str(),"description"|"synopsis"|"purl")));
+                if t.tag_type() == TagType::Id3v2 {
+                    let mut id3 = lofty::id3::v2::Id3v2Tag::from(t);
+                    for key in ["description", "synopsis", "purl"] {
+                        id3.remove_user_text(key);
+                    }
+                    t = id3.into();
+                }
+            }
+            if cleanup || matches!(change,Change::Fix(r) if r.comments) {
                 t.remove_key(&ItemKey::Comment);
             }
-            if secondary_edit
+            if cleanup
+                || secondary_edit
                 || t.tag_type() == primary
                 || matches!(change,Change::Fix(r) if r.comments)
             {
@@ -299,6 +374,7 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
         "Enter an HTTP or HTTPS URL"
     );
     ensure!(FORMATS.contains(&fmt), "Unsupported format");
+    let stage = tempfile::tempdir_in(dir)?;
     let mut cmd = command("yt-dlp");
     if let Some(bin) = crate::setup::managed().filter(|p| {
         p.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX))
@@ -311,13 +387,14 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
         "--no-playlist",
         "--no-overwrites",
         "--windows-filenames",
-        "--restrict-filenames",
+        "--encoding",
+        "utf-8",
         "--print",
-        "after_move:filepath",
-        "--embed-metadata",
+        "after_move:%(.{filepath,title,track,artist,album,genre,track_number})j",
+        "--no-embed-metadata",
         "-P",
     ])
-    .arg(dir)
+    .arg(stage.path())
     .args(["-o", "%(title).140B [%(id)s].%(ext)s"]);
     if fmt == "mp4" {
         cmd.args([
@@ -347,14 +424,46 @@ pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    let p = PathBuf::from(
-        String::from_utf8_lossy(&out.stdout)
+    let info: Value = serde_json::from_str(
+        std::str::from_utf8(&out.stdout)?
             .lines()
             .last()
             .context("No download path returned")?,
+    )?;
+    let p = PathBuf::from(
+        info["filepath"]
+            .as_str()
+            .context("Missing downloaded path")?,
     );
     ensure!(p.is_file(), "Downloaded file missing: {}", p.display());
-    Ok(p)
+    ensure!(
+        p.canonicalize()?.parent() == Some(stage.path().canonicalize()?.as_path()),
+        "Unexpected download location"
+    );
+    let mut fields = read(&p)?;
+    for (i, key) in [(1, "artist"), (2, "album"), (3, "genre")] {
+        if let Some(value) = info[key].as_str().filter(|s| !s.trim().is_empty()) {
+            fields[i] = value.trim().to_owned();
+        }
+    }
+    if let Some(track) = info["track_number"].as_u64() {
+        fields[4] = track.to_string();
+    }
+    let title = info["track"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| info["title"].as_str())
+        .context("Missing media title")?;
+    crate::filename::repair_video(title, &mut fields);
+    let dest = dir.join(crate::rename::filename(&fields, fmt, true)?);
+    apply(&p, &Change::Download(fields))?;
+    crate::rename::move_exclusive(&p, &dest).with_context(|| {
+        format!(
+            "Cannot save {}. Check for an existing file.",
+            dest.display()
+        )
+    })?;
+    Ok(dest)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod diagnostics;
+mod filename;
 mod media;
 mod rename;
 mod review;
@@ -122,6 +123,9 @@ impl Desk {
             .map(|(p, _)| p.clone())
             .collect()
     }
+    fn library_paths(&self) -> Vec<PathBuf> {
+        self.files.iter().map(|(path, _)| path.clone()).collect()
+    }
     fn import(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         self.job(ctx, move |tx| {
             for p in paths {
@@ -192,20 +196,25 @@ impl Desk {
                 if ui
                     .add_enabled(
                         !paths.is_empty(),
-                        egui::Button::new("Find missing artists by title…"),
+                        egui::Button::new("Find missing artists and titles…"),
                     )
                     .clicked()
                 {
                     let selected = paths.clone();
-                    self.job(ctx, move |tx| review::find(selected, tx));
+                    let library = self.library_paths();
+                    self.job(ctx, move |tx| review::find(selected, library, tx));
                 }
                 ui.add_space(12.);
                 ui.checkbox(&mut self.rules.spaces, "Clean up whitespace");
                 ui.checkbox(
                     &mut self.rules.infer,
-                    "Fill missing tags from Artist - Title filenames",
+                    "Repair artist, title and track from filenames",
                 );
                 ui.checkbox(&mut self.rules.comments, "Remove comments");
+                ui.checkbox(
+                    &mut self.rules.clean_download,
+                    "Clean yt-dlp tags and remove web metadata",
+                );
                 ui.checkbox(
                     &mut self.rules.lookup,
                     "Fill missing album, genre and track from iTunes",
@@ -219,6 +228,7 @@ impl Desk {
                             && (self.rules.spaces
                                 || self.rules.infer
                                 || self.rules.comments
+                                || self.rules.clean_download
                                 || self.rules.lookup
                                 || self.rules.rename
                                 || self.rules.artwork),
@@ -229,7 +239,8 @@ impl Desk {
                     self.stop();
                     let rules = self.rules.clone();
                     let selected = paths.clone();
-                    self.job(ctx, move |tx| review::batch(selected, rules, tx));
+                    let library = self.library_paths();
+                    self.job(ctx, move |tx| review::batch(selected, library, rules, tx));
                 }
                 ui.add_space(22.);
                 ui.separator();
@@ -615,6 +626,7 @@ fn main() -> eframe::Result<()> {
             let mut desk = Desk {
                 directory: if downloads.is_dir() { downloads } else { home },
                 rules: Rules {
+                    clean_download: true,
                     rename: true,
                     spaces: true,
                     infer: true,

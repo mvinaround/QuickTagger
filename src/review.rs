@@ -6,26 +6,81 @@ pub struct Row {
     artists: Vec<(String, String)>,
     choice: Option<usize>,
 }
-pub fn find(paths: Vec<PathBuf>, tx: Sender<Event>) {
-    let rows = candidates(paths, &tx);
+pub fn find(paths: Vec<PathBuf>, library: Vec<PathBuf>, tx: Sender<Event>) {
+    let rows = candidates(paths, &library, true, &tx);
     let _ = tx.send(Event::Review(rows));
 }
-fn candidates(paths: Vec<PathBuf>, tx: &Sender<Event>) -> Vec<Row> {
+struct Reference {
+    duration: std::time::Duration,
+    artist: String,
+    source: String,
+}
+fn references(library: &[PathBuf]) -> HashMap<String, Vec<Reference>> {
+    let mut index: HashMap<String, Vec<Reference>> = HashMap::new();
+    for path in library {
+        let Ok((mut v, duration)) = media::inspect(path) else {
+            continue;
+        };
+        crate::filename::infer(path, &mut v);
+        let key = crate::filename::key(&v[0]);
+        if !key.is_empty() && !v[1].trim().is_empty() && !duration.is_zero() {
+            index.entry(key).or_default().push(Reference {
+                duration,
+                artist: v[1].clone(),
+                source: name(path),
+            });
+        }
+    }
+    index
+}
+fn candidates(
+    paths: Vec<PathBuf>,
+    library: &[PathBuf],
+    allow_online: bool,
+    tx: &Sender<Event>,
+) -> Vec<Row> {
+    let index = references(library);
     let mut cache = HashMap::new();
     let mut rows = Vec::new();
     let mut filled = 0;
     for path in paths {
-        let result = media::read(&path).and_then(|fields| {
+        let result = media::inspect(&path).and_then(|(fields, duration)| {
+            let mut inferred = fields.clone();
+            crate::filename::infer(&path, &mut inferred);
+            if !inferred[1].is_empty()
+                && !inferred[0].is_empty()
+                && (inferred[0] != fields[0] || inferred[1] != fields[1])
+            {
+                rows.push(Row {
+                    path: path.clone(),
+                    title: inferred[0].clone(),
+                    artists: vec![(inferred[1].clone(), "From file tags and name".into())],
+                    choice: Some(0),
+                });
+                return Ok(());
+            }
             if !fields[1].trim().is_empty() {
                 filled += 1;
                 return Ok(());
             }
-            let title = media::search_title(&path, &fields);
-            let key = title.to_lowercase();
-            if !cache.contains_key(&key) {
-                cache.insert(key.clone(), media::artists_by_title(&title)?);
+            let title = inferred[0].trim().to_owned();
+            let key = crate::filename::key(&title);
+            let mut artists = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for other in index.get(&key).into_iter().flatten() {
+                if other.duration.abs_diff(duration).as_millis() <= 500
+                    && seen.insert(other.artist.to_lowercase())
+                {
+                    artists.push((other.artist.clone(), format!("Library · {}", other.source)));
+                }
             }
-            let artists = cache[&key].clone();
+            if artists.is_empty() && allow_online {
+                if !cache.contains_key(&key) {
+                    let _ = tx.send(Event::Log(format!("Looking up artist · {title}")));
+                    cache.insert(key.clone(), media::artists_by_title(&title)?);
+                }
+                artists = cache[&key].clone();
+            }
             if artists.is_empty() {
                 let _ = tx.send(Event::Log(format!(
                     "{} · no exact title match for {title}",
@@ -119,16 +174,22 @@ impl Online {
         }
     }
 }
-pub fn batch(paths: Vec<PathBuf>, mut rules: media::Rules, tx: Sender<Event>) {
+pub fn batch(
+    paths: Vec<PathBuf>,
+    library: Vec<PathBuf>,
+    mut rules: media::Rules,
+    tx: Sender<Event>,
+) {
+    let infer = rules.infer;
     let (lookup, artwork, rename) = (rules.lookup, rules.artwork, rules.rename);
     rules.lookup = false;
     rules.artwork = false;
-    let paths = if rules.infer || rules.comments || rules.spaces {
+    let paths = if rules.infer || rules.comments || rules.spaces || rules.clean_download {
         phase(paths, Change::Fix(rules), "Repair tags", &tx)
     } else {
         paths
     };
-    if !lookup && !artwork {
+    if !lookup && !artwork && !infer {
         if rename {
             for path in paths {
                 rename_one(path, &tx);
@@ -136,7 +197,7 @@ pub fn batch(paths: Vec<PathBuf>, mut rules: media::Rules, tx: Sender<Event>) {
         }
         return;
     }
-    let rows = candidates(paths.clone(), &tx);
+    let rows = candidates(paths.clone(), &library, lookup || artwork, &tx);
     let online = Online {
         rename,
         paths,
@@ -151,9 +212,9 @@ pub fn batch(paths: Vec<PathBuf>, mut rules: media::Rules, tx: Sender<Event>) {
 }
 impl Desk {
     pub fn artist_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Review missing artists");
+        ui.heading("Review artists and titles");
         ui.label(
-            "Choose an artist for each matching title. A single catalogue match is preselected.",
+            "Check the proposed tags. Choose a performer where several artists share the title.",
         );
         let count = self.review.iter().filter(|r| r.choice.is_some()).count();
         ui.horizontal(|ui| {
@@ -161,9 +222,9 @@ impl Desk {
                 .add_enabled(
                     count > 0 || self.online.is_some(),
                     egui::Button::new(if self.online.is_some() {
-                        format!("Save {count} artist tags and continue")
+                        format!("Save {count} tracks and continue")
                     } else {
-                        format!("Save {count} artist tags")
+                        format!("Save {count} tracks")
                     }),
                 )
                 .clicked()
@@ -263,6 +324,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         batch(
             vec![p.clone()],
+            vec![p.clone()],
             media::Rules {
                 infer: true,
                 lookup: true,
@@ -312,4 +374,98 @@ mod tests {
             .is_empty());
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires QUICKTAGGER_SAMPLE_DIR; audits imported files using temporary copies"]
+fn audit_folder_copies() -> anyhow::Result<()> {
+    let source = std::env::var_os("QUICKTAGGER_SAMPLE_DIR")
+        .ok_or_else(|| anyhow::anyhow!("Set sample directory"))?;
+    let dir = tempfile::tempdir()?;
+    let mut paths = Vec::new();
+    for e in std::fs::read_dir(source)? {
+        let p = e?.path();
+        if !p.is_file()
+            || !media::FORMATS.contains(
+                &p.extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .as_str(),
+            )
+        {
+            continue;
+        }
+        let copy = dir.path().join(p.file_name().unwrap());
+        std::fs::copy(&p, &copy)?;
+        paths.push(copy);
+    }
+    paths.sort();
+    let count = paths.len();
+    anyhow::ensure!(count > 0, "No supported files");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut library = paths.clone();
+    if let Some(reference) = std::env::var_os("QUICKTAGGER_REFERENCE_DIR") {
+        library.extend(
+            std::fs::read_dir(reference)?
+                .flatten()
+                .map(|f| f.path())
+                .filter(|p| p.is_file()),
+        );
+    }
+    let rows = candidates(paths.clone(), &library, true, &tx);
+    let mut local = 0;
+    let mut reviewed = 0;
+    for r in rows {
+        if r.artists[0].1 == "From file tags and name"
+            || (r.artists.len() == 1 && r.artists[0].1.starts_with("Library ·"))
+        {
+            media::apply(
+                &r.path,
+                &Change::MissingArtist {
+                    title: r.title.clone(),
+                    artist: r.artists[0].0.clone(),
+                },
+            )?;
+            let v = media::read(&r.path)?;
+            assert_eq!(v[0], r.title);
+            assert_eq!(v[1], r.artists[0].0);
+            local += 1;
+        } else {
+            reviewed += 1;
+            println!("Review: {} ({} candidates)", r.title, r.artists.len());
+        }
+    }
+    for p in &paths {
+        media::apply(
+            p,
+            &Change::Fix(media::Rules {
+                infer: true,
+                comments: true,
+                clean_download: true,
+                ..Default::default()
+            }),
+        )?;
+        let v = media::read(p)?;
+        assert!(!v[0].is_empty());
+        if crate::filename::video_stem(&p.file_stem().unwrap().to_string_lossy()).is_some() {
+            assert!(!v[1].is_empty());
+            assert!(!v[0].contains("Official Video"));
+            assert!(!v[0].starts_with(&format!("{} - ", v[1])));
+            use lofty::file::TaggedFileExt;
+            let file = lofty::read_from_path(p)?;
+            let tag = lofty::id3::v2::Id3v2Tag::from(file.primary_tag().unwrap().clone());
+            for key in ["description", "synopsis", "purl"] {
+                assert!(tag.get_user_text(key).is_none(), "{key}: {}", p.display());
+            }
+        }
+    }
+    for e in rx.try_iter() {
+        if let Event::Log(s) = e {
+            println!("{s}");
+        }
+    }
+    println!("Verified {count} titles, {local} local artist/title repairs, {reviewed} catalogue review rows.");
+    Ok(())
 }

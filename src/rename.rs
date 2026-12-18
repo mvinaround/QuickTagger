@@ -16,19 +16,22 @@ fn component(tag: &str) -> String {
     clean.trim_end_matches([' ', '.']).to_owned()
 }
 
-pub fn from_tags(path: &Path) -> Result<PathBuf> {
-    let fields = crate::media::read(path)?;
+pub fn filename(
+    fields: &crate::media::Fields,
+    ext: &str,
+    allow_title_only: bool,
+) -> Result<String> {
     let title = component(&fields[0]);
     let artist = component(&fields[1]);
     ensure!(
-        !title.is_empty() && !artist.is_empty(),
+        !title.is_empty() && (allow_title_only || !artist.is_empty()),
         "Artist and title are required"
     );
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .context("Missing media extension")?;
-    let mut stem = format!("{artist} - {title}");
+    let mut stem = if artist.is_empty() {
+        title
+    } else {
+        format!("{artist} - {title}")
+    };
     let limit = 255usize.saturating_sub(1 + ext.len());
     while stem.len() > limit {
         stem.pop();
@@ -46,6 +49,15 @@ pub fn from_tags(path: &Path) -> Result<PathBuf> {
     ]
     .contains(&reserved.as_str());
     ensure!(!reserved, "Reserved filename");
+    Ok(file)
+}
+pub fn from_tags(path: &Path) -> Result<PathBuf> {
+    let fields = crate::media::read(path)?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .context("Missing media extension")?;
+    let file = filename(&fields, ext, false)?;
     let dest = path.with_file_name(file);
     if dest.as_os_str() == path.as_os_str() {
         return Ok(dest);
@@ -54,7 +66,7 @@ pub fn from_tags(path: &Path) -> Result<PathBuf> {
     Ok(dest)
 }
 #[cfg(windows)]
-fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -74,7 +86,7 @@ fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let src = CString::new(src.as_os_str().as_bytes())?;
     let dst = CString::new(dst.as_os_str().as_bytes())?;
