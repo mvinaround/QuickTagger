@@ -57,7 +57,7 @@ impl Desk {
                 ui.horizontal(|ui| {
                     brand(ui);
                     ui.separator();
-                    ui.menu_button("Settings", |ui| {
+                    ui.menu_button("\u{e906}  Settings", |ui| {
                         ui.label(RichText::new("Interface scale").color(MUTED));
                         let current = (ctx.zoom_factor() * 100.).round() as u16;
                         for percent in [75, 100, 125, 150, 175, 200] {
@@ -84,6 +84,10 @@ impl Desk {
                             self.setup_message.clear();
                             ui.close_menu();
                         }
+                        ui.menu_button("Bootstrap Icons licence", |ui| {
+                            ui.set_max_width(370.);
+                            ui.label(include_str!("../assets/bootstrap-icons/LICENSE"));
+                        });
                         if ui.button("Open diagnostic log").clicked() {
                             if let Err(e) = crate::diagnostics::open() {
                                 self.record(e.to_string());
@@ -91,7 +95,7 @@ impl Desk {
                             ui.close_menu();
                         }
                     });
-                    if ui.available_width() > 225. && ui.button("Activity").clicked() {
+                    if ui.available_width() > 225. && ui.button("\u{e910}  Activity").clicked() {
                         self.history_open = !self.history_open;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -242,7 +246,7 @@ impl Desk {
         // Keep both scroll areas interactive. Only lock actions that can change the job or its targets.
         ui.horizontal_wrapped(|ui| {
             ui.heading("Library");
-            if ui.add_enabled(ready, primary("+ Files")).clicked() {
+            if ui.add_enabled(ready, primary("\u{e903}  Files")).clicked() {
                 if let Some(paths) = rfd::FileDialog::new()
                     .add_filter("Media", &FORMATS)
                     .pick_files()
@@ -251,7 +255,7 @@ impl Desk {
                 }
             }
             if ui
-                .add_enabled(ready, egui::Button::new("Add folder"))
+                .add_enabled(ready, egui::Button::new("\u{e905}  Add folder"))
                 .clicked()
             {
                 self.add_folder(ctx);
@@ -259,7 +263,7 @@ impl Desk {
             if ui
                 .add_enabled(
                     ready && !self.files.is_empty(),
-                    egui::Button::new("Clear list"),
+                    egui::Button::new("\u{e90f}  Clear list"),
                 )
                 .on_hover_text("Unload all tracks, including hidden rows. Files stay on disk.")
                 .clicked()
@@ -401,16 +405,17 @@ impl Desk {
                                     clip.max.x -= 14.;
                                     let center =
                                         egui::pos2(label_rect.right() - 6., label_rect.center().y);
-                                    let dy = if self.descending { 3. } else { -3. };
-                                    ui.painter().add(egui::Shape::convex_polygon(
-                                        vec![
-                                            center + vec2(-4., -dy),
-                                            center + vec2(4., -dy),
-                                            center + vec2(0., dy),
-                                        ],
+                                    ui.painter().text(
+                                        center,
+                                        egui::Align2::CENTER_CENTER,
+                                        if self.descending {
+                                            "\u{e900}"
+                                        } else {
+                                            "\u{e901}"
+                                        },
+                                        egui::FontId::proportional(11.),
                                         color,
-                                        egui::Stroke::NONE,
-                                    ));
+                                    );
                                 }
                                 ui.painter()
                                     .with_clip_rect(ui.clip_rect().intersect(clip))

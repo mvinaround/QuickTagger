@@ -212,7 +212,7 @@ impl Desk {
                         );
                     }
                     ui.add_space(12.);
-                    if ui.add(style::primary("Save track")).clicked() {
+                    if ui.add(style::primary("\u{e911}  Save track")).clicked() {
                         self.apply(
                             ctx,
                             vec![self.files[i].path.clone()],
@@ -359,7 +359,7 @@ impl Desk {
                 if ui
                     .add_enabled(
                         !self.url.trim().is_empty(),
-                        style::primary("Download to library"),
+                        style::primary("\u{e902}  Download to library"),
                     )
                     .clicked()
                 {

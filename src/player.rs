@@ -382,7 +382,7 @@ impl Desk {
                 }
             });
         if self.player.video_open {
-            egui::Window::new("Video")
+            egui::Window::new("\u{e904}  Video")
                 .open(&mut self.player.video_open)
                 .default_width(480.)
                 .show(ctx, |ui| {
@@ -431,9 +431,21 @@ impl Desk {
                 if transport_button(ui, "Next", false) {
                     self.adjacent(1);
                 }
-                ui.toggle_value(&mut self.player.repeat, "Loop");
+                ui.toggle_value(
+                    &mut self.player.repeat,
+                    egui::RichText::new("\u{e912}").size(17.),
+                )
+                .on_hover_text("Loop");
                 if ui
-                    .button(if self.player.muted { "Unmute" } else { "Mute" })
+                    .button(
+                        egui::RichText::new(if self.player.muted {
+                            "\u{e90d}"
+                        } else {
+                            "\u{e90e}"
+                        })
+                        .size(17.),
+                    )
+                    .on_hover_text(if self.player.muted { "Unmute" } else { "Mute" })
                     .clicked()
                 {
                     self.player.muted = !self.player.muted;
@@ -449,7 +461,7 @@ impl Desk {
                 if let Some(p) = &self.player.playback {
                     p.sink.set_volume(self.player.gain());
                 }
-                if ui.button("Trim…").clicked() {
+                if ui.button("\u{e909}  Trim…").clicked() {
                     self.player.trim_open = true;
                 }
                 if self.player.is_video() && ui.button("Video").clicked() {
@@ -561,52 +573,28 @@ fn transport_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
     if primary || response.hovered() {
         painter.circle_filled(center, size / 2., if primary { ACCENT } else { LINE });
     }
-    let bar = |x: f32, w: f32, h: f32| {
-        painter.rect_filled(
-            egui::Rect::from_center_size(center + vec2(x, 0.), vec2(w, h)),
-            1.,
-            color,
-        );
+    let symbol = match label {
+        "Play" => "\u{e908}",
+        "Pause" => "\u{e907}",
+        "Stop" => "\u{e90c}",
+        "Previous" => "\u{e90b}",
+        "Next" => "\u{e90a}",
+        "Back 10 seconds" => "-10",
+        _ => "+10",
     };
-    let triangle = |sign: f32| {
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                center + vec2(-4. * sign, -6.),
-                center + vec2(6. * sign, 0.),
-                center + vec2(-4. * sign, 6.),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+    let font_size = if primary {
+        21.
+    } else if label.ends_with("seconds") {
+        12.
+    } else {
+        16.
     };
-    match label {
-        "Play" => triangle(1.),
-        "Pause" => {
-            bar(-3., 3., 12.);
-            bar(3., 3., 12.);
-        }
-        "Stop" => bar(0., 10., 10.),
-        "Previous" => {
-            triangle(-1.);
-            bar(-7., 2., 12.);
-        }
-        "Next" => {
-            triangle(1.);
-            bar(7., 2., 12.);
-        }
-        _ => {
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                if label.starts_with("Back") {
-                    "−10"
-                } else {
-                    "+10"
-                },
-                egui::FontId::proportional(12.),
-                color,
-            );
-        }
-    }
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        egui::FontId::proportional(font_size),
+        color,
+    );
     response.on_hover_text(label).clicked()
 }

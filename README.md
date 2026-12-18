@@ -67,3 +67,7 @@ Batch processing saves local repairs first, reviews missing artists, and writes 
 Open **Settings → Open diagnostic log** for the timestamped local log. On Windows it lives at %LOCALAPPDATA%\QuickTagger\logs\quicktagger.log. On macOS it lives at ~/Library/Logs/QuickTagger/logs/quicktagger.log. It records local media paths, operations and errors, omits URLs, and retains the previous log after rotation.
 
 **Rename last** is enabled by default in Batch tools. It uses the saved artist and title to create Artist - Title.ext in the same folder after the artwork pass. Missing tags and filename collisions are reported in the activity log. The single-track editor also offers **Save and rename**.
+
+## Icons
+
+QuickTagger embeds a subset of [Bootstrap Icons 1.13.1](https://github.com/twbs/icons/tree/v1.13.1) under the [MIT licence](assets/bootstrap-icons/LICENSE). No system icon font is required.

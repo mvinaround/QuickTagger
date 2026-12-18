@@ -11,6 +11,18 @@ pub const INK: Color32 = Color32::from_rgb(255, 255, 255);
 pub const MUTED: Color32 = Color32::from_rgb(206, 187, 227);
 pub const AMBER: Color32 = Color32::from_rgb(255, 176, 91);
 pub fn install(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "bootstrap".into(),
+        egui::FontData::from_static(include_bytes!("../assets/bootstrap-icons/controls.ttf"))
+            .into(),
+    );
+    fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .push("bootstrap".into());
+    ctx.set_fonts(fonts);
     let mut v = egui::Visuals::dark();
     v.panel_fill = BASE;
     v.window_fill = PANEL;
