@@ -1,0 +1,525 @@
+use super::{egui, style::*, Desk, Track, FORMATS};
+use egui::{vec2, RichText};
+use egui_extras::{Column, TableBuilder};
+use std::path::{Path, PathBuf};
+
+const HEADERS: [&str; 8] = [
+    "Status", "Title", "Artist", "Album", "Filename", "Track", "Genre", "Format",
+];
+impl Track {
+    fn column(&self, index: usize) -> &str {
+        match index {
+            0 => self.status,
+            1 if self.fields[0].is_empty() => self
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default(),
+            1..=3 => &self.fields[index - 1],
+            4 => self
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default(),
+            5 => &self.fields[4],
+            6 => &self.fields[3],
+            _ => self
+                .path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default(),
+        }
+    }
+}
+impl Desk {
+    pub fn flag(&mut self, path: &Path, flag: &'static str) {
+        if let Some(track) = self.files.iter_mut().find(|t| t.path == path) {
+            if !matches!(track.status, "Error" | "Skipped")
+                || matches!(flag, "Queued" | "Error" | "Review")
+            {
+                track.status = flag;
+            }
+        }
+    }
+    pub fn queue(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.flag(path, "Queued");
+        }
+    }
+    pub fn header(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("header")
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 9)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    brand(ui);
+                    ui.separator();
+                    ui.menu_button("Settings", |ui| {
+                        ui.label(RichText::new("Interface scale").color(MUTED));
+                        let current = (ctx.zoom_factor() * 100.).round() as u16;
+                        for percent in [75, 100, 125, 150, 175, 200] {
+                            if ui
+                                .selectable_label(current == percent, format!("{percent}%"))
+                                .clicked()
+                            {
+                                ctx.set_zoom_factor(percent as f32 / 100.);
+                                if let Err(e) = super::save_scale(percent) {
+                                    self.record(format!("Scale error · {e}"));
+                                }
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                self.worker.is_none() && self.review.is_empty(),
+                                egui::Button::new("Media tools…"),
+                            )
+                            .clicked()
+                        {
+                            self.setup_open = true;
+                            self.setup_message.clear();
+                            ui.close_menu();
+                        }
+                        if ui.button("Open diagnostic log").clicked() {
+                            if let Err(e) = crate::diagnostics::open() {
+                                self.record(e.to_string());
+                            }
+                            ui.close_menu();
+                        }
+                    });
+                    if ui.available_width() > 225. && ui.button("Activity").clicked() {
+                        self.history_open = !self.history_open;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let width = ui.available_width().min(230.);
+                        ui.allocate_ui_with_layout(
+                            vec2(width, 28.),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(width);
+                                ui.spacing_mut().item_spacing.y = 4.;
+                                let (task, fraction) = if self.worker.is_some() {
+                                    let (label, n, total) = self.progress;
+                                    if total > 0 {
+                                        (
+                                            format!("{label}   {} / {total}", (n + 1).min(total)),
+                                            (n as f32 + 0.5) / total as f32,
+                                        )
+                                    } else {
+                                        (
+                                            label.into(),
+                                            (0.08
+                                                + 0.82
+                                                    * (1.
+                                                        - (-self
+                                                            .started
+                                                            .unwrap()
+                                                            .elapsed()
+                                                            .as_secs_f32()
+                                                            / 15.)
+                                                            .exp()))
+                                            .min(0.9),
+                                        )
+                                    }
+                                } else if !self.review.is_empty() {
+                                    let count =
+                                        self.review.iter().filter(|r| r.choice.is_some()).count();
+                                    (
+                                        format!(
+                                            "Review · {count} / {} selected",
+                                            self.review.len()
+                                        ),
+                                        count as f32 / self.review.len() as f32,
+                                    )
+                                } else {
+                                    let issues = self
+                                        .files
+                                        .iter()
+                                        .filter(|t| matches!(t.status, "Error" | "Skipped"))
+                                        .count();
+                                    if issues > 0 {
+                                        (format!("{issues} need attention"), 1.)
+                                    } else if self.player.running() {
+                                        ("Playing".into(), 1.)
+                                    } else if self.files.is_empty() {
+                                        ("Ready".into(), 0.)
+                                    } else {
+                                        (format!("Ready · {} tracks", self.files.len()), 1.)
+                                    }
+                                };
+                                let color = if task.contains("attention") {
+                                    AMBER
+                                } else {
+                                    ACCENT
+                                };
+                                ui.add(
+                                    egui::Label::new(RichText::new(task).size(12.).color(color))
+                                        .truncate(),
+                                );
+                                ui.add(
+                                    egui::ProgressBar::new(fraction)
+                                        .desired_width(width)
+                                        .desired_height(4.)
+                                        .fill(color)
+                                        .animate(self.worker.is_some()),
+                                );
+                            },
+                        );
+                    });
+                });
+            });
+        if self.history_open {
+            egui::Window::new("Activity")
+                .open(&mut self.history_open)
+                .default_width(530.)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for message in &self.log {
+                                ui.label(message);
+                            }
+                        });
+                });
+        }
+    }
+    fn add_folder(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            match std::fs::read_dir(dir) {
+                Ok(read) => {
+                    let mut paths: Vec<_> = read
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_file()
+                                && FORMATS.contains(
+                                    &p.extension()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_lowercase()
+                                        .as_str(),
+                                )
+                        })
+                        .collect();
+                    paths.sort();
+                    self.import(ctx, paths);
+                }
+                Err(e) => self.record(e.to_string()),
+            }
+        }
+    }
+    fn clear_tracks(&mut self, checked_only: bool) {
+        let focused = self.focus.map(|i| self.files[i].path.clone());
+        let mut keep = vec![true; self.files.len()];
+        if checked_only {
+            for &i in &self.order {
+                keep[i] = !self.files[i].checked;
+            }
+        } else {
+            keep.fill(false);
+            self.library_search = Default::default();
+        }
+        let mut flags = keep.into_iter();
+        self.files.retain(|_| flags.next().unwrap());
+        self.order.clear();
+        self.confirm = false;
+        self.focus = focused.and_then(|path| self.files.iter().position(|t| t.path == path));
+        if self.focus.is_none() {
+            self.fields = Default::default();
+        }
+        if !self.files.iter().any(|t| t.path == self.player.path) {
+            let volume = self.player.volume;
+            self.player = super::player::Player::new();
+            self.player.volume = volume;
+        }
+    }
+    fn library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Library");
+            if ui.add(primary("+ Files")).clicked() {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .add_filter("Media", &FORMATS)
+                    .pick_files()
+                {
+                    self.import(ctx, paths);
+                }
+            }
+            if ui.button("Add folder").clicked() {
+                self.add_folder(ctx);
+            }
+            if ui
+                .add_enabled(!self.files.is_empty(), egui::Button::new("Clear list"))
+                .on_hover_text("Unload all tracks, including hidden rows. Files stay on disk.")
+                .clicked()
+            {
+                self.clear_tracks(false);
+            }
+            if ui
+                .button(if self.hide_panel {
+                    "Show tools"
+                } else {
+                    "Hide tools"
+                })
+                .clicked()
+            {
+                self.hide_panel = !self.hide_panel;
+            }
+        });
+        let changed = self
+            .library_search
+            .show(ui, "Find title, artist, album or file");
+        if changed {
+            self.confirm = false;
+        }
+        let mut visible: Vec<_> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.matches(&self.library_search))
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(col) = self.sort {
+            visible.sort_by_cached_key(|&i| {
+                let s = self.files[i].column(col);
+                if col == 5 {
+                    format!("{:010}", s.parse::<u32>().unwrap_or_default())
+                } else {
+                    s.to_lowercase()
+                }
+            });
+            if self.descending {
+                visible.reverse();
+            }
+        }
+        self.order = visible;
+        let checked = self
+            .order
+            .iter()
+            .filter(|&&i| self.files[i].checked)
+            .count();
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} tracks   ·   {checked} checked",
+                    self.order.len()
+                ))
+                .size(12.)
+                .color(MUTED),
+            );
+            for (label, value) in [("All", true), ("None", false)] {
+                if ui.small_button(label).clicked() {
+                    for &i in &self.order {
+                        self.files[i].checked = value;
+                    }
+                    self.confirm = false;
+                }
+            }
+            remove = ui
+                .add_enabled(checked > 0, egui::Button::new("Remove checked").small())
+                .on_hover_text("Unload checked tracks in this view only. Files stay on disk.")
+                .clicked();
+        });
+        if remove {
+            self.clear_tracks(true);
+            ctx.request_repaint();
+            return;
+        }
+        ui.separator();
+        let mut selected = None;
+        let mut sort = None;
+        let mut toggle_all = None;
+        let height = ui.available_height();
+        let width = ui.available_width();
+        egui::ScrollArea::horizontal()
+            .id_salt("details")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(width.max(990.));
+                ui.set_max_height((height - 10.).max(30.));
+                let mut table = TableBuilder::new(ui)
+                    .id_salt("tracks")
+                    .striped(true)
+                    .resizable(true)
+                    .sense(egui::Sense::click())
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::exact(21.));
+                for w in [94., 172., 128., 138., 194., 56., 86., 65.] {
+                    table = table.column(Column::initial(w).at_least(44.).clip(true));
+                }
+                if changed {
+                    table = table.vertical_scroll_offset(0.);
+                }
+                table
+                    .header(25., |mut header| {
+                        header.col(|ui| {
+                            let mut all = checked > 0 && checked == self.order.len();
+                            let mixed = checked > 0 && !all;
+                            if ui
+                                .add(egui::Checkbox::without_text(&mut all).indeterminate(mixed))
+                                .changed()
+                            {
+                                toggle_all = Some(all);
+                            }
+                        });
+                        for (index, label) in HEADERS.iter().enumerate() {
+                            header.col(|ui| {
+                                let active = self.sort == Some(index);
+                                let icon = if !active {
+                                    ""
+                                } else if self.descending {
+                                    " ↓"
+                                } else {
+                                    " ↑"
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!("{label}{icon}"))
+                                                .size(12.)
+                                                .color(if active { ACCENT } else { MUTED }),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    sort = Some(index);
+                                }
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(29., self.order.len(), |mut row| {
+                            let index = self.order[row.index()];
+                            let t = &mut self.files[index];
+                            row.set_selected(self.focus == Some(index));
+                            let mut check_clicked = false;
+                            row.col(|ui| {
+                                check_clicked = ui.checkbox(&mut t.checked, "").changed();
+                            });
+                            row.col(|ui| {
+                                badge(
+                                    ui,
+                                    if self.player.path == t.path && self.player.running() {
+                                        "Playing"
+                                    } else {
+                                        t.status
+                                    },
+                                )
+                            });
+                            for col in 1..HEADERS.len() {
+                                row.col(|ui| {
+                                    let value = t.column(col);
+                                    let text = if value.is_empty() { "—" } else { value };
+                                    let color = if col == 1 { INK } else { MUTED };
+                                    ui.add(
+                                        egui::Label::new(RichText::new(text).color(color))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(
+                                        if col == 4 {
+                                            t.path.display().to_string()
+                                        } else {
+                                            text.to_owned()
+                                        },
+                                    );
+                                });
+                            }
+                            let response = row.response();
+                            if check_clicked {
+                                self.confirm = false;
+                            } else if response.clicked() {
+                                selected = Some((index, response.double_clicked()));
+                            }
+                        });
+                    });
+            });
+        if let Some(all) = toggle_all {
+            for &i in &self.order {
+                self.files[i].checked = all;
+            }
+            self.confirm = false;
+        }
+        if let Some(col) = sort {
+            self.descending = self.sort == Some(col) && !self.descending;
+            self.sort = Some(col);
+        }
+        if let Some((index, play)) = selected {
+            self.focus(index);
+            if play {
+                self.toggle_track(self.files[index].path.clone());
+            }
+        }
+        if self.order.is_empty() && height > 110. {
+            let center = ui.max_rect().center() + vec2(0., 35.);
+            let label = if self.files.is_empty() {
+                "Add files or a folder to start"
+            } else {
+                "No matching tracks"
+            };
+            ui.painter().text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(14.),
+                MUTED,
+            );
+        }
+    }
+    pub fn workspace(&mut self, ctx: &egui::Context, ready: bool) {
+        if self.review.is_empty() && !self.hide_panel {
+            let max = (ctx.screen_rect().width() * 0.45).max(180.);
+            egui::SidePanel::right("tools")
+                .width_range(176.0..=max)
+                .default_width(298.)
+                .frame(egui::Frame::new().fill(PANEL).inner_margin(12))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("workspace")
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(ready, |ui| self.panel(ui, ctx));
+                        });
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BASE).inner_margin(13))
+            .show(ctx, |ui| {
+                if self.review.is_empty() {
+                    ui.add_enabled_ui(ready, |ui| self.library(ui, ctx));
+                } else {
+                    self.artist_review(ui, ctx);
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clearing_respects_filter_and_remaps_editor() {
+        let mut app = Desk::default();
+        for path in ["one", "two", "three"] {
+            app.files.push(Track {
+                path: path.into(),
+                checked: true,
+                fields: Default::default(),
+                status: "Ready",
+            });
+        }
+        app.order = vec![1];
+        app.focus = Some(2);
+        app.fields[0] = "draft".into();
+        app.clear_tracks(true);
+        assert_eq!(app.focus, Some(1));
+        assert_eq!(app.fields[0], "draft");
+        assert_eq!(app.files[0].path, Path::new("one"));
+        app.clear_tracks(false);
+        assert!(app.files.is_empty() && app.focus.is_none() && app.fields[0].is_empty());
+    }
+}

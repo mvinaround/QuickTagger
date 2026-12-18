@@ -60,7 +60,7 @@ impl Search {
     pub fn show(&mut self, ui: &mut egui::Ui, hint: &str) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            let width = (ui.available_width() - 105.).max(85.);
+            let width = (ui.available_width() - 144.).max(85.);
             changed = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.query)
@@ -112,6 +112,7 @@ mod tests {
             let mut fields = crate::Fields::default();
             fields[2] = album.into();
             desk.files.push(crate::Track {
+                status: "Ready",
                 path: name.into(),
                 checked,
                 fields,

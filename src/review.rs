@@ -1,17 +1,17 @@
 use super::{egui, media, name, Change, Desk, Event, PathBuf, Sender};
 use std::collections::HashMap;
 pub struct Row {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     title: String,
     album: String,
     artists: Vec<(String, String)>,
-    choice: Option<usize>,
+    pub(crate) choice: Option<usize>,
 }
 impl Row {
     fn matches_track(&self, search: &crate::search::Search) -> bool {
         search.matches(&self.title) || search.matches(&self.album)
     }
-    fn matches(&self, search: &crate::search::Search) -> bool {
+    pub(crate) fn matches(&self, search: &crate::search::Search) -> bool {
         self.matches_track(search)
             || self
                 .artists
@@ -56,7 +56,11 @@ fn candidates(
     let mut cache = HashMap::new();
     let mut rows = Vec::new();
     let mut filled = 0;
-    for path in paths {
+    let total = paths.len();
+    for (i, path) in paths.into_iter().enumerate() {
+        let _ = tx.send(Event::Progress("Matching", i, total, Some(path.clone())));
+        let before = rows.len();
+        let prior = filled;
         let result = media::inspect(&path).and_then(|(fields, duration)| {
             let mut inferred = fields.clone();
             crate::filename::infer(&path, &mut inferred);
@@ -112,6 +116,16 @@ fn candidates(
             }
             Ok(())
         });
+        let status = if result.is_err() {
+            "Error"
+        } else if rows.len() > before {
+            "Review"
+        } else if prior == filled {
+            "Skipped"
+        } else {
+            "Done"
+        };
+        let _ = tx.send(Event::Flag(path.clone(), status));
         if let Err(e) = result {
             let _ = tx.send(Event::Log(format!("{} · {e:#}", name(&path))));
         }
@@ -123,6 +137,7 @@ fn candidates(
     rows
 }
 pub fn rename_one(path: PathBuf, tx: &Sender<Event>) {
+    let _ = tx.send(Event::Flag(path.clone(), "Done"));
     let message = match crate::rename::from_tags(&path) {
         Ok(new) if path.as_os_str() == new.as_os_str() => {
             format!("Filename already correct: {}", path.display())
@@ -132,7 +147,10 @@ pub fn rename_one(path: PathBuf, tx: &Sender<Event>) {
             let _ = tx.send(Event::Renamed(path, new));
             message
         }
-        Err(e) => format!("Rename skipped: {} · {e:#}", path.display()),
+        Err(e) => {
+            let _ = tx.send(Event::Flag(path.clone(), "Skipped"));
+            format!("Rename skipped: {} · {e:#}", path.display())
+        }
     };
     let _ = tx.send(Event::Log(message));
 }
@@ -142,10 +160,21 @@ pub struct Online {
     pub lookup: bool,
     pub artwork: bool,
 }
-fn phase(paths: Vec<PathBuf>, change: Change, label: &str, tx: &Sender<Event>) -> Vec<PathBuf> {
+fn phase(
+    paths: Vec<PathBuf>,
+    change: Change,
+    label: &'static str,
+    tx: &Sender<Event>,
+) -> Vec<PathBuf> {
     let _ = tx.send(Event::Log(format!("{label} · {} tracks", paths.len())));
+    let total = paths.len();
     paths
         .into_iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let _ = tx.send(Event::Progress(label, i, total, Some(p.clone())));
+            Some(p)
+        })
         .filter(|p| match media::apply(p, &change) {
             Ok(note) => {
                 let _ = tx.send(Event::Saved(p.clone()));
@@ -156,6 +185,7 @@ fn phase(paths: Vec<PathBuf>, change: Change, label: &str, tx: &Sender<Event>) -
                 true
             }
             Err(e) => {
+                let _ = tx.send(Event::Flag(p.clone(), "Error"));
                 let _ = tx.send(Event::Log(format!(
                     "{label} · {} · skipped: {e:#}",
                     p.display()
@@ -183,7 +213,9 @@ impl Online {
             phase(paths.clone(), Change::Artwork, "Artwork", tx);
         }
         if self.rename {
-            for path in paths {
+            let total = paths.len();
+            for (i, path) in paths.into_iter().enumerate() {
+                let _ = tx.send(Event::Progress("Renaming", i, total, Some(path.clone())));
                 rename_one(path, tx);
             }
         }
@@ -206,7 +238,9 @@ pub fn batch(
     };
     if !lookup && !artwork && !infer {
         if rename {
-            for path in paths {
+            let total = paths.len();
+            for (i, path) in paths.into_iter().enumerate() {
+                let _ = tx.send(Event::Progress("Renaming", i, total, Some(path.clone())));
                 rename_one(path, &tx);
             }
         }
@@ -254,9 +288,15 @@ impl Desk {
                 let online = self.online.take();
                 let rename_only = online.is_none() && self.rules.rename;
                 self.stop();
-                self.job(ctx, move |tx| {
-                    for row in rows {
-                        let Some(i) = row.choice else { continue };
+                self.job(ctx, "Saving choices", move |tx| {
+                    let total = rows.len();
+                    for (n, row) in rows.into_iter().enumerate() {
+                        let _ =
+                            tx.send(Event::Progress("Saving", n, total, Some(row.path.clone())));
+                        let Some(i) = row.choice else {
+                            let _ = tx.send(Event::Flag(row.path, "Skipped"));
+                            continue;
+                        };
                         let artist = row.artists[i].0.clone();
                         let result = media::apply(
                             &row.path,
@@ -273,7 +313,10 @@ impl Desk {
                                 }
                                 format!("Saved {} · {artist}", name(&row.path))
                             }
-                            Err(e) => format!("{} · {e:#}", name(&row.path)),
+                            Err(e) => {
+                                let _ = tx.send(Event::Flag(row.path.clone(), "Error"));
+                                format!("{} · {e:#}", name(&row.path))
+                            }
                         };
                         let _ = tx.send(Event::Log(msg));
                     }
@@ -284,6 +327,11 @@ impl Desk {
             }
             if ui.button("Cancel").clicked() {
                 self.stop();
+                for t in &mut self.files {
+                    if t.status == "Review" {
+                        t.status = "Skipped";
+                    }
+                }
                 self.review.clear();
                 self.online = None;
             }
@@ -305,8 +353,8 @@ impl Desk {
                 let show_all = row.matches_track(&self.review_search);
                 ui.push_id(&row.path, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let active = self.playing == row.path;
-                        if ui.button(if active { "Stop" } else { "Play" }).clicked() {
+                        let active = self.player.path == row.path && self.player.running();
+                        if ui.button(if active { "Pause" } else { "Play" }).clicked() {
                             toggle = Some(row.path.clone());
                         }
                         ui.strong(&row.title);
@@ -351,11 +399,7 @@ impl Desk {
             }
         });
         if let Some(path) = toggle {
-            if self.playing == path {
-                self.stop();
-            } else {
-                self.play(path, true);
-            }
+            self.toggle_track(path);
         }
     }
 }

@@ -2,6 +2,14 @@
 
 A Rust desktop library, tag editor and downloader for MP3, FLAC, WAV and MP4.
 
+![QuickTagger details view, tag editor and player](docs/screenshots/library.png)
+
+| Batch tagging | Artist review |
+| --- | --- |
+| [![Batch tools](docs/screenshots/batch.png)](docs/screenshots/batch.png) | [![Review choices with playback](docs/screenshots/review.png)](docs/screenshots/review.png) |
+
+Windows screenshots use sample data. Colours follow the [DJ TechSane palette](https://techsane.co.uk/).
+
 ## Windows
 
 Run `quicktagger.exe` from the Windows build artifact.
@@ -14,7 +22,7 @@ Extract the macOS zip and move QuickTagger.app to Applications. The bundle is ad
 
 QuickTagger checks yt-dlp, FFmpeg, FFprobe and FFplay on startup. If a tool is missing or cannot run, click **Install latest tools**. The app downloads the latest release packages, checks their SHA-256 digests, and runs each executable before activating them. The tools are available immediately. Close the setup window to work on local tags without installing.
 
-Open **Media tools…** to reinstall or update later. QuickTagger stores its own tools under `%LOCALAPPDATA%\QuickTagger\tools` on Windows and `~/Library/Application Support/QuickTagger/tools` on macOS. Downloads come from the yt-dlp GitHub releases, Gyan's Windows FFmpeg release builds, and Martin Riedl's macOS FFmpeg release builds.
+Open **Settings > Media tools…** to reinstall or update later. QuickTagger stores its own tools under `%LOCALAPPDATA%\QuickTagger\tools` on Windows and `~/Library/Application Support/QuickTagger/tools` on macOS. Downloads come from the yt-dlp GitHub releases, Gyan's Windows FFmpeg release builds, and Martin Riedl's macOS FFmpeg release builds.
 
 ## Using the library
 
@@ -23,7 +31,10 @@ Open **Media tools…** to reinstall or update later. QuickTagger stores its own
 - **Tag editor** changes the selected file's title, artist, album, genre and track number. Save track writes the edit to disk.
 - **Batch tools** can normalize whitespace, fill missing fields from filenames, remove comments, and search the iTunes catalogue for missing album, genre, track number and cover art. Online lookup sends the relevant artist, title or album to Apple. Track lookup requires a matching artist and title, plus album when present. Artwork-only lookup can match by artist and album. Activity history reports missing matches and per-file errors.
 - **Remove all tags** removes supported tag blocks and embedded cover art after confirmation. Audio/video stream properties remain. Each edit is staged in a sibling temporary file and checked before replacement.
-- **Play** opens the focused track in QuickTagger's FFplay player window. Press Space there to pause or resume, use the arrow keys to seek, or click Stop in QuickTagger.
+- Click a details heading to sort or drag its divider to resize. Status shows each track's task or outcome. The top right estimates progress for the current stage. Open **Activity** for details.
+- **Clear list** unloads the entire library and resets the search. **Remove checked** unloads only visible checked tracks. Neither deletes files. Save pending edits first.
+- Double-click a track to play it. The bottom player shows embedded artwork and has previous/next, ten-second skips, a seek bar, loop, mute and volume. Space toggles playback outside text fields. Use **Video** for MP4.
+- **Trim** lets you set start and end times in seconds or use the playhead. Preview the selection and export a new file in the original format. FFmpeg re-encodes the selection. Existing files are never overwritten.
 
 ## Build
 
@@ -33,7 +44,7 @@ Install stable Rust and the platform's native build tools. Run `cargo build --re
 
 ## Search and display
 
-Use the header's **UI** menu to change the whole interface from 75% to 200%. QuickTagger starts at 150% and remembers the selected scale on this computer.
+Use the header's **Settings** menu to change the whole interface from 75% to 200%. QuickTagger starts at 150% and remembers the selected scale on this computer.
 
 Search the library or artist review by title, album or artist. Library search also checks filenames. Turn on **Regex** for case-insensitive patterns such as `^Last Christmas$` or `snow|winter`. **Clear** restores the full list.
 
@@ -41,7 +52,7 @@ In the library, **All**, **None** and batch operations apply to visible results.
 
 ## Repair downloaded and numbered tracks
 
-Use **Play** beside a review title to hear the local file while choosing an artist. Selecting another track switches playback and keeps your choices. Use **Stop** on the row or in the footer to end playback. Saving or cancelling also stops playback.
+Use **Play** beside a review title to hear the local file while choosing an artist. Selecting another track switches playback and keeps your choices. Pause from the row or use the shared bottom player to seek and stop. Saving or cancelling also stops playback.
 
 Use **Batch tools → Apply checked options** to repair existing files. QuickTagger reads numbered filenames such as `02 - Wham! - Last Christmas (Official Video).mp3` as track 2, artist Wham!, title Last Christmas. It retains meaningful version and remix labels.
 
@@ -51,6 +62,6 @@ To use a second folder as a reference, add it to the library, click **None**, th
 
 Batch processing saves local repairs first, reviews missing artists, and writes catalogue fields before the artwork pass reads the saved tags. Activity history shows each stage.
 
-Open **Activity history → Open diagnostic log** for the timestamped local log. On Windows it lives at %LOCALAPPDATA%\QuickTagger\logs\quicktagger.log. On macOS it lives at ~/Library/Logs/QuickTagger/logs/quicktagger.log. It records local media paths, operations and errors, omits URLs, and retains the previous log after rotation.
+Open **Settings → Open diagnostic log** for the timestamped local log. On Windows it lives at %LOCALAPPDATA%\QuickTagger\logs\quicktagger.log. On macOS it lives at ~/Library/Logs/QuickTagger/logs/quicktagger.log. It records local media paths, operations and errors, omits URLs, and retains the previous log after rotation.
 
 **Rename last** is enabled by default in Batch tools. It uses the saved artist and title to create Artist - Title.ext in the same folder after the artwork pass. Missing tags and filename collisions are reported in the activity log. The single-track editor also offers **Save and rename**.

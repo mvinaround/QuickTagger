@@ -19,3 +19,6 @@ url = "2"
 sha2 = "0.10"
 zip = {version="2", default-features=false, features=["deflate"]}
 chrono = { version="0.4", default-features=false, features=["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rodio = { version = "0.20", default-features = false }
+egui_extras = { version="0.31", default-features=false }
