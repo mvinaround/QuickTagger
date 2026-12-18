@@ -331,11 +331,18 @@ fn apply_staged(path: &Path, change: &Change) -> Result<String> {
                     ItemKey::PodcastDescription,
                     ItemKey::PodcastUrl,
                     ItemKey::EncoderSoftware,
+                    ItemKey::EncoderSettings,
                     ItemKey::RecordingDate,
                 ] {
                     t.remove_key(&key);
                 }
-                t.retain(|item|!matches!(item.key(),ItemKey::Unknown(s) if matches!(s.to_lowercase().as_str(),"description"|"synopsis"|"purl")));
+                t.retain(|item| match item.key() {
+                    ItemKey::Unknown(s) => !matches!(
+                        s.to_lowercase().as_str(),
+                        "description" | "synopsis" | "purl"
+                    ),
+                    _ => true,
+                });
                 if t.tag_type() == TagType::Id3v2 {
                     let mut id3 = lofty::id3::v2::Id3v2Tag::from(t);
                     for key in ["description", "synopsis", "purl"] {

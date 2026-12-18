@@ -78,7 +78,20 @@ pub fn repair_video(title: &str, fields: &mut Fields) {
         fields[1] = artist.to_owned();
     }
     fields[0] = cleaned(raw);
-    if fields[3].eq_ignore_ascii_case("music") {
+    if matches!(
+        fields[3].trim().to_ascii_lowercase().as_str(),
+        "music"
+            | "people & blogs"
+            | "entertainment"
+            | "film & animation"
+            | "news & politics"
+            | "nonprofits & activism"
+            | "howto & style"
+            | "science & technology"
+            | "travel & events"
+            | "pets & animals"
+            | "autos & vehicles"
+    ) {
         fields[3].clear();
     }
 }
@@ -175,7 +188,7 @@ mod tests {
         let mut fields = Fields::default();
         fields[0] = "Idina Menzel & Michael Bublé - Baby It's Cold Outside (Official Video)".into();
         fields[1] = "Idina Menzel".into();
-        fields[3] = "Music".into();
+        fields[3] = "People & Blogs".into();
         infer(
             Path::new("Idina_Menzel_Michael_Buble_-_Baby_It_s_Cold_Outside [6bbuBubZ1yE].mp3"),
             &mut fields,
