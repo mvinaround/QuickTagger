@@ -202,18 +202,8 @@ impl Player {
                 ui.add(egui::Image::new(art).max_size(vec2(225., 225.)));
             });
         } else {
-            let p = ui.painter();
-            p.rect_filled(rect, 7., crate::style::RAISED);
-            for (i, h) in [0.17, 0.37, 0.58, 0.29, 0.46, 0.22, 0.12]
-                .iter()
-                .enumerate()
-            {
-                let bar = egui::Rect::from_center_size(
-                    rect.center() + vec2((i as f32 - 3.) * size * 0.09, 0.),
-                    vec2(size * 0.046, size * h),
-                );
-                p.rect_filled(bar, 2., ACCENT);
-            }
+            ui.painter().rect_filled(rect, 7., crate::style::RAISED);
+            crate::style::logo(ui, rect.shrink(3.));
         }
     }
     fn timeline(&mut self, ui: &mut egui::Ui) {

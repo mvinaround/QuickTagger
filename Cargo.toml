@@ -1,6 +1,9 @@
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
+[target."cfg(windows)".build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [package]
 name = "quicktagger"
 version = "0.1.0"
@@ -22,3 +25,6 @@ chrono = { version="0.4", default-features=false, features=["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rodio = { version = "0.20", default-features = false }
 egui_extras = { version="0.31", default-features=false }
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }

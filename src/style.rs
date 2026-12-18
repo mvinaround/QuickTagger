@@ -68,16 +68,35 @@ pub fn primary(label: impl Into<String>) -> egui::Button<'static> {
         .fill(ACCENT)
         .min_size(vec2(0., 28.))
 }
+
+pub fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/logo.png")))
+        .expect("bundled logo")
+}
+
+pub fn logo(ui: &egui::Ui, rect: egui::Rect) {
+    let texture = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<egui::TextureHandle>(egui::Id::new("app_logo")))
+        .unwrap_or_else(|| {
+            let icon = icon();
+            let texture = ui.ctx().load_texture(
+                "app_logo",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                Default::default(),
+            );
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(egui::Id::new("app_logo"), texture.clone()));
+            texture
+        });
+    egui::Image::new(&texture).paint_at(ui, rect);
+}
 pub fn brand(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(28., 29.), egui::Sense::hover());
-    for (index, h) in [8., 18., 25., 13., 19.].iter().enumerate() {
-        let bar = egui::Rect::from_center_size(
-            r.center() + vec2((index as f32 - 2.) * 5., 0.),
-            vec2(3., *h),
-        );
-        ui.painter()
-            .rect_filled(bar, 2., if index < 3 { PINK } else { ACCENT });
-    }
+    let (rect, _) = ui.allocate_exact_size(vec2(34., 34.), egui::Sense::hover());
+    logo(ui, rect);
     ui.label(RichText::new("QuickTagger").size(19.).strong().color(INK));
 }
 pub fn badge(ui: &mut egui::Ui, label: &str) {
