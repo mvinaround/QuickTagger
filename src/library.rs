@@ -238,10 +238,11 @@ impl Desk {
             self.player.volume = volume;
         }
     }
-    fn library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ready: bool) {
+        // Keep both scroll areas interactive. Only lock actions that can change the job or its targets.
         ui.horizontal_wrapped(|ui| {
             ui.heading("Library");
-            if ui.add(primary("+ Files")).clicked() {
+            if ui.add_enabled(ready, primary("+ Files")).clicked() {
                 if let Some(paths) = rfd::FileDialog::new()
                     .add_filter("Media", &FORMATS)
                     .pick_files()
@@ -249,11 +250,17 @@ impl Desk {
                     self.import(ctx, paths);
                 }
             }
-            if ui.button("Add folder").clicked() {
+            if ui
+                .add_enabled(ready, egui::Button::new("Add folder"))
+                .clicked()
+            {
                 self.add_folder(ctx);
             }
             if ui
-                .add_enabled(!self.files.is_empty(), egui::Button::new("Clear list"))
+                .add_enabled(
+                    ready && !self.files.is_empty(),
+                    egui::Button::new("Clear list"),
+                )
                 .on_hover_text("Unload all tracks, including hidden rows. Files stay on disk.")
                 .clicked()
             {
@@ -313,7 +320,10 @@ impl Desk {
                 .color(MUTED),
             );
             for (label, value) in [("All", true), ("None", false)] {
-                if ui.small_button(label).clicked() {
+                if ui
+                    .add_enabled(ready, egui::Button::new(label).small())
+                    .clicked()
+                {
                     for &i in &self.order {
                         self.files[i].checked = value;
                     }
@@ -321,7 +331,10 @@ impl Desk {
                 }
             }
             remove = ui
-                .add_enabled(checked > 0, egui::Button::new("Remove checked").small())
+                .add_enabled(
+                    ready && checked > 0,
+                    egui::Button::new("Remove checked").small(),
+                )
                 .on_hover_text("Unload checked tracks in this view only. Files stay on disk.")
                 .clicked();
         });
@@ -361,7 +374,10 @@ impl Desk {
                             let mut all = checked > 0 && checked == self.order.len();
                             let mixed = checked > 0 && !all;
                             if ui
-                                .add(egui::Checkbox::without_text(&mut all).indeterminate(mixed))
+                                .add_enabled(
+                                    ready,
+                                    egui::Checkbox::without_text(&mut all).indeterminate(mixed),
+                                )
                                 .changed()
                             {
                                 toggle_all = Some(all);
@@ -400,7 +416,12 @@ impl Desk {
                             row.set_selected(self.focus == Some(index));
                             let mut check_clicked = false;
                             row.col(|ui| {
-                                check_clicked = ui.checkbox(&mut t.checked, "").changed();
+                                check_clicked = ui
+                                    .add_enabled(
+                                        ready,
+                                        egui::Checkbox::without_text(&mut t.checked),
+                                    )
+                                    .changed();
                             });
                             row.col(|ui| {
                                 badge(
@@ -433,7 +454,7 @@ impl Desk {
                             let response = row.response();
                             if check_clicked {
                                 self.confirm = false;
-                            } else if response.clicked() {
+                            } else if ready && response.clicked() {
                                 selected = Some((index, response.double_clicked()));
                             }
                         });
@@ -490,7 +511,7 @@ impl Desk {
             .frame(egui::Frame::new().fill(BASE).inner_margin(13))
             .show(ctx, |ui| {
                 if self.review.is_empty() {
-                    ui.add_enabled_ui(ready, |ui| self.library(ui, ctx));
+                    self.library(ui, ctx, ready);
                 } else {
                     self.artist_review(ui, ctx);
                 }
@@ -521,5 +542,66 @@ mod tests {
         assert_eq!(app.files[0].path, Path::new("one"));
         app.clear_tracks(false);
         assert!(app.files.is_empty() && app.focus.is_none() && app.fields[0].is_empty());
+    }
+
+    #[test]
+    fn wheel_scrolls_details_during_a_job() {
+        let ctx = egui::Context::default();
+        let mut app = Desk {
+            hide_panel: true,
+            worker: Some(std::sync::mpsc::channel().1),
+            ..Default::default()
+        };
+        for n in 0..100 {
+            let mut fields: crate::media::Fields = Default::default();
+            fields[0] = format!("Title {n}");
+            app.files.push(Track {
+                path: format!("file{n}.wav").into(),
+                checked: true,
+                fields,
+                status: "Queued",
+            });
+        }
+        let mut frame = |delta: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900., 480.),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(320., 300.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0., delta),
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.workspace(ctx, false));
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Title ") => {
+                        Some(t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        frame(0.);
+        let before = frame(0.);
+        assert!(before.iter().any(|s| s == "Title 0"), "{before:?}");
+        frame(-800.);
+        for _ in 0..15 {
+            frame(0.);
+        }
+        let after = frame(0.);
+        assert!(
+            !after.is_empty() && !after.iter().any(|s| s == "Title 0"),
+            "{after:?}"
+        );
+        assert!(app.files.iter().all(|t| t.checked));
     }
 }
