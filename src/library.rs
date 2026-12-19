@@ -210,27 +210,7 @@ impl Desk {
     }
     fn add_folder(&mut self, ctx: &egui::Context) {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            match std::fs::read_dir(dir) {
-                Ok(read) => {
-                    let mut paths: Vec<_> = read
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.is_file()
-                                && FORMATS.contains(
-                                    &p.extension()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .to_lowercase()
-                                        .as_str(),
-                                )
-                        })
-                        .collect();
-                    paths.sort();
-                    self.import(ctx, paths);
-                }
-                Err(e) => self.record(e.to_string()),
-            }
+            self.import(ctx, vec![dir]);
         }
     }
     fn clear_tracks(&mut self, checked_only: bool) {

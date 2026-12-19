@@ -36,6 +36,16 @@
                 <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#AppExe]&quot;,0"/>
                 <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/>
               </RegistryKey>
+              <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\QuickTagger" ForceDeleteOnUninstall="yes">
+                <RegistryValue Type="string" Value="Open in QuickTagger"/>
+                <RegistryValue Name="Icon" Type="string" Value="&quot;[#AppExe]&quot;,0"/>
+                <RegistryValue Key="command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/>
+              </RegistryKey>
+              <RegistryKey Root="HKCU" Key="Software\Classes\Directory\Background\shell\QuickTagger" ForceDeleteOnUninstall="yes">
+                <RegistryValue Type="string" Value="Open in QuickTagger"/>
+                <RegistryValue Name="Icon" Type="string" Value="&quot;[#AppExe]&quot;,0"/>
+                <RegistryValue Key="command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%V&quot;"/>
+              </RegistryKey>
               <?foreach ext in mp3;flac;wav;mp4 ?>
                 <RegistryValue Root="HKCU" Key="Software\Classes\Applications\QuickTagger.exe\SupportedTypes" Name=".$(var.ext)" Type="string" Value=""/>
                 <RegistryValue Root="HKCU" Key="Software\Classes\.$(var.ext)\OpenWithProgids" Name="TechSane.QuickTagger.Media" Type="string" Value=""/>

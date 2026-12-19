@@ -16,7 +16,9 @@ Download **QuickTagger-Windows-x64.msi** from [Releases](https://github.com/mvin
 
 The installer adds a Start menu shortcut and **Open with QuickTagger** for MP3, FLAC, WAV and MP4 files without changing your default player. On Windows 11, look under **Show more options** or **Open with**. Uninstall from Windows Settings → Apps → Installed apps.
 
-The standalone EXE runs without installing and also accepts file paths on the command line. The Windows builds are unsigned.
+Right-click a folder or its empty background and select **Open in QuickTagger**. On Windows 11 use **Show more options** or **Shift+F10** for the classic menu. Only supported files directly inside the folder are imported. Install the updated MSI to register these actions.
+
+The standalone EXE runs without installing and also accepts files and folders on the command line. The Windows builds are unsigned.
 
 ## macOS
 

@@ -92,6 +92,93 @@ struct Desk {
     descending: bool,
     confirm: bool,
 }
+fn expand_inputs(inputs: Vec<PathBuf>, tx: &Sender<Event>) -> Vec<PathBuf> {
+    let supported = |path: &Path| {
+        path.extension()
+            .is_some_and(|ext| FORMATS.iter().any(|fmt| ext.eq_ignore_ascii_case(fmt)))
+            && path.is_file()
+    };
+    let mut paths = Vec::new();
+    for input in inputs {
+        if input.is_dir() {
+            let start = paths.len();
+            match std::fs::read_dir(&input) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(e) if supported(&e.path()) => paths.push(e.path()),
+                            Ok(_) => {}
+                            Err(e) => {
+                                let _ = tx.send(Event::Log(format!(
+                                    "Cannot read entry in {}: {e}",
+                                    input.display()
+                                )));
+                            }
+                        }
+                    }
+                    paths[start..].sort();
+                    let _ = tx.send(Event::Log(format!(
+                        "Opening folder {} ({} supported files)",
+                        input.display(),
+                        paths.len() - start
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Log(format!(
+                        "Cannot open folder {}: {e}",
+                        input.display()
+                    )));
+                }
+            }
+        } else if supported(&input) {
+            paths.push(input);
+        } else {
+            let _ = tx.send(Event::Log(format!(
+                "Unsupported or missing file: {}",
+                input.display()
+            )));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
+    paths
+}
+
+fn import_paths(inputs: Vec<PathBuf>, tx: &Sender<Event>) {
+    let paths = expand_inputs(inputs, tx);
+    let total = paths.len();
+    for (i, p) in paths.into_iter().enumerate() {
+        let _ = tx.send(Event::Progress("Importing files", i, total, None));
+        match media::read(&p) {
+            Ok(v) => {
+                let previous = checks::previous(&p);
+                let _ = tx.send(Event::Imported(p.clone(), v));
+                if let Some(status) = previous {
+                    let _ = tx.send(Event::Flag(p, status));
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Event::Log(format!("{} · {e}", p.display())));
+            }
+        }
+    }
+}
+
+#[test]
+fn explorer_folders_match_add_folder() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("Music & Samples");
+    std::fs::create_dir_all(dir.join("nested"))?;
+    let files = ["a.MP3", "b.flac", "c.wav", "d.Mp4"].map(|n| dir.join(n));
+    for f in &files {
+        std::fs::write(f, [])?;
+    }
+    std::fs::write(dir.join("nested/ignored.mp3"), [])?;
+    std::fs::write(dir.join("notes.txt"), [])?;
+    let (tx, _rx) = mpsc::channel();
+    assert_eq!(expand_inputs(vec![dir, files[1].clone()], &tx), files);
+    Ok(())
+}
 impl Desk {
     fn record(&mut self, message: String) {
         if let Err(e) = diagnostics::write(&message) {
@@ -182,22 +269,7 @@ impl Desk {
     }
     fn import(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         self.job(ctx, "Importing files", move |tx| {
-            let total = paths.len();
-            for (i, p) in paths.into_iter().enumerate() {
-                let _ = tx.send(Event::Progress("Importing files", i, total, None));
-                match media::read(&p) {
-                    Ok(v) => {
-                        let previous = checks::previous(&p);
-                        let _ = tx.send(Event::Imported(p.clone(), v));
-                        if let Some(status) = previous {
-                            let _ = tx.send(Event::Flag(p, status));
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Event::Log(format!("{} · {e}", p.display())));
-                    }
-                }
-            }
+            import_paths(paths, &tx);
         });
     }
     fn panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -659,30 +731,9 @@ fn main() -> eframe::Result<()> {
                 },
                 ..Desk::default()
             };
-            let open = std::env::args_os()
-                .skip(1)
-                .map(PathBuf::from)
-                .filter(|p| {
-                    p.is_file()
-                        && p.extension()
-                            .is_some_and(|e| FORMATS.iter().any(|fmt| e.eq_ignore_ascii_case(fmt)))
-                })
-                .collect::<Vec<_>>();
+            let open = std::env::args_os().skip(1).map(PathBuf::from).collect();
             desk.job(&cc.egui_ctx, "Checking tools", move |tx| {
-                for path in open {
-                    match media::read(&path) {
-                        Ok(v) => {
-                            let _ = tx.send(Event::Imported(path.clone(), v));
-                            if let Some(status) = checks::previous(&path) {
-                                let _ = tx.send(Event::Flag(path, status));
-                            }
-                        }
-                        Err(e) => {
-                            let _ =
-                                tx.send(Event::Log(format!("Cannot open {}: {e}", path.display())));
-                        }
-                    }
-                }
+                import_paths(open, &tx);
                 let _ = tx.send(Event::ToolsChecked(setup::missing()));
             });
             Ok(Box::new(desk))
