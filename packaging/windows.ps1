@@ -14,5 +14,5 @@ if ((Get-FileHash $archive).Hash -ne '6AC824E1642D6F7277D0ED7EA09411A508F6116BA6
 Expand-Archive $archive dist/wix -Force
 & dist/wix/candle.exe -nologo "-dExecutable=$exe" "-dVersion=$version" -out dist/QuickTagger.wixobj packaging/windows.wxs
 if ($LASTEXITCODE) { throw 'WiX compilation failed' }
-& dist/wix/light.exe -nologo -sice:ICE91 -out dist/QuickTagger-Windows-x64.msi dist/QuickTagger.wixobj
+& dist/wix/light.exe -nologo -ext dist/wix/WixUIExtension.dll -cultures:en-us -sice:ICE91 -out dist/QuickTagger-Windows-x64.msi dist/QuickTagger.wixobj
 if ($LASTEXITCODE) { throw 'WiX linking failed' }

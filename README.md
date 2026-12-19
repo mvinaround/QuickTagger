@@ -12,7 +12,9 @@ Windows screenshots use sample data. Colours follow the [DJ TechSane palette](ht
 
 ## Windows
 
-Download **QuickTagger-Windows-x64.msi** from [Releases](https://github.com/mvinaround/QuickTagger/releases/latest) to install for your Windows account. The installer adds a Start menu shortcut and **Open with QuickTagger** for MP3, FLAC, WAV and MP4 files without changing your default player. On Windows 11, look under **Show more options** or **Open with**. Uninstall from Windows Settings → Apps → Installed apps.
+Download **QuickTagger-Windows-x64.msi** from [Releases](https://github.com/mvinaround/QuickTagger/releases/latest) to install for your Windows account. Close running copies before upgrading. Open the MSI, choose **Next → Install**, then leave **Launch QuickTagger** checked and click **Finish**. Open QuickTagger from the Start menu for later sessions. Running the same MSI again opens maintenance options.
+
+The installer adds a Start menu shortcut and **Open with QuickTagger** for MP3, FLAC, WAV and MP4 files without changing your default player. On Windows 11, look under **Show more options** or **Open with**. Uninstall from Windows Settings → Apps → Installed apps.
 
 The standalone EXE runs without installing and also accepts file paths on the command line. The Windows builds are unsigned.
 

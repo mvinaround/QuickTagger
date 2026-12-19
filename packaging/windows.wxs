@@ -7,7 +7,18 @@
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="QuickTagger.exe" SourceFile="$(var.Executable)"/>
     <Property Id="ARPPRODUCTICON" Value="QuickTagger.exe"/>
-    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch QuickTagger"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Find QuickTagger in the Start menu or right-click a media file and choose Open with QuickTagger."/>
+    <CustomAction Id="LaunchQuickTagger" FileKey="AppExe" ExeCommand="" Execute="immediate" Return="asyncNoWait" Impersonate="yes"/>
+    <UI>
+      <UIRef Id="WixUI_InstallDir"/>
+      <!-- Use the fixed per-user folder and go straight to installation confirmation. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="50">NOT Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="50">NOT Installed AND NOT PATCH</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchQuickTagger" Order="1">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND NOT REMOVE</Publish>
+    </UI>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="Programs" Name="Programs">
