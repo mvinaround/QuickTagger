@@ -13,6 +13,7 @@ mod search;
 mod setup;
 mod style;
 mod trim;
+mod vegas;
 use eframe::egui;
 use media::{Change, Fields, Rules, FORMATS, LABELS};
 use std::{
@@ -34,7 +35,7 @@ enum Event {
     Flag(PathBuf, &'static str),
     Renamed(PathBuf, PathBuf),
     BatchReview(Vec<review::Row>, review::Online),
-    ToolsChecked(Vec<String>),
+    ToolsChecked(Vec<String>, Vec<(&'static str, String)>),
     SetupProgress(String),
     SetupFinished(Result<(), String>),
     Review(Vec<review::Row>),
@@ -70,6 +71,8 @@ struct Desk {
     online: Option<review::Online>,
     missing: Vec<String>,
     setup_open: bool,
+    tool_report: setup::Report,
+    tool_check: Option<Receiver<setup::Report>>,
     setup_message: String,
     review: Vec<review::Row>,
     files: Vec<Track>,
@@ -80,6 +83,7 @@ struct Desk {
     url: String,
     directory: PathBuf,
     fmt: usize,
+    vegas: bool,
     log: Vec<String>,
     worker: Option<Receiver<Event>>,
     player: player::Player,
@@ -437,6 +441,19 @@ impl Desk {
                     }
                 });
                 ui.add_space(12.);
+                if FORMATS[self.fmt] == "mp4" {
+                    if ui
+                        .checkbox(&mut self.vegas, "Auto-remux for VEGAS")
+                        .changed()
+                    {
+                        if let Err(e) =
+                            save_setting("vegas-mp4", if self.vegas { "on" } else { "off" })
+                        {
+                            self.record(e.to_string());
+                        }
+                    }
+                    ui.weak("Copies compatible streams. Converts other video to H.264 and audio to AAC when needed.");
+                }
                 ui.label("Save to");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Choose folder…").clicked() {
@@ -457,9 +474,12 @@ impl Desk {
                     let dir = self.directory.clone();
                     let fmt = FORMATS[self.fmt];
                     self.record(format!("Download requested: {fmt} into {}", dir.display()));
-                    self.downloads
-                        .requests
-                        .push_back(downloads::Request { url, fmt, dir });
+                    self.downloads.requests.push_back(downloads::Request {
+                        url,
+                        fmt,
+                        dir,
+                        vegas: self.vegas && fmt == "mp4",
+                    });
                     self.url.clear();
                     ctx.request_repaint();
                 }
@@ -498,7 +518,14 @@ impl eframe::App for Desk {
                     }
                 }
                 Event::Flag(path, status) => self.flag(&path, status),
-                Event::ToolsChecked(names) => {
+                Event::ToolsChecked(names, versions) => {
+                    let (tx, rx) = mpsc::channel();
+                    self.tool_check = Some(rx);
+                    let repaint = ctx.clone();
+                    thread::spawn(move || {
+                        let _ = tx.send(setup::compare(versions));
+                        repaint.request_repaint();
+                    });
                     self.record(if names.is_empty() {
                         "Startup check: all media tools available".into()
                     } else {
@@ -627,28 +654,58 @@ impl eframe::App for Desk {
                 }
             }
         }
+        if let Some(rx) = &self.tool_check {
+            match rx.try_recv() {
+                Ok(report) => {
+                    for line in &report.lines {
+                        self.record(line.clone());
+                    }
+                    self.tool_report = report;
+                    self.tool_check = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.tool_check = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         self.poll_checks(ctx);
         let ready = self.worker.is_none() && self.review.is_empty() && !self.setup_open;
         self.header(ctx);
         self.player_bar(ctx);
         self.workspace(ctx, ready);
         if self.setup_open {
-            egui::Window::new("Media tool setup").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).show(ctx,|ui|{
-                ui.set_max_width(430.);
-                if !self.missing.is_empty(){ui.heading("Media tools needed");ui.label(format!("Missing or unavailable: {}",self.missing.join(", ")));}
-                ui.label("Install the latest yt-dlp and FFmpeg for downloading and playback. FFprobe and FFplay are included.");
-                if !self.setup_message.is_empty(){ui.label(&self.setup_message);}
-                if self.worker.is_some(){ui.spinner();}else{ui.horizontal(|ui|{
-                    if ui.button("Install latest tools").clicked(){
-                        self.setup_message="Starting download…".into();
-                        self.job(ctx,"Installing tools",|tx|{
-                            let result=setup::install(|s|{let _=tx.send(Event::SetupProgress(s));}).map_err(|e|format!("{e:#}"));
-                            let _=tx.send(Event::SetupFinished(result));
-                        });
+            egui::Window::new("Media tool setup")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO)
+                .show(ctx,|ui|{
+                    ui.set_max_width(430.);
+                    if !self.missing.is_empty(){
+                        ui.heading("Media tools needed");
+                        ui.label(format!("Missing or unavailable: {}", self.missing.join(", ")));
                     }
-                    if ui.button("Close").clicked(){self.setup_open=false;}
-                });}
-            });
+                    ui.label("Install the latest yt-dlp and FFmpeg for downloading and playback. FFprobe and FFplay are included.");
+                    if self.tool_check.is_some(){ ui.label("Checking for tool updates…"); }
+                    for line in &self.tool_report.lines{ ui.label(line); }
+                    if !self.setup_message.is_empty(){ ui.label(&self.setup_message); }
+                    if self.worker.is_some(){ ui.spinner(); return; }
+                    ui.horizontal(|ui|{
+                        let label=if self.tool_report.updates && self.missing.is_empty(){"Update tools"}else{"Install latest tools"};
+                        if ui.button(label).clicked(){
+                            self.tool_check=None;
+                            self.setup_message="Starting download…".into();
+                            self.job(ctx,"Installing tools",|tx|{
+                                let result=setup::install(|s|{let _=tx.send(Event::SetupProgress(s));}).map_err(|e|format!("{e:#}"));
+                                let ok=result.is_ok();
+                                let _=tx.send(Event::SetupFinished(result));
+                                if ok{
+                                    let (missing,versions)=setup::check_tools();
+                                    let _=tx.send(Event::ToolsChecked(missing,versions));
+                                }
+                            });
+                        }
+                        if ui.button("Close").clicked(){ self.setup_open=false; }
+                    });
+                });
         }
     }
 }
@@ -668,12 +725,15 @@ fn load_scale() -> f32 {
         / 100.
 }
 fn save_scale(percent: u16) -> anyhow::Result<()> {
+    save_setting("ui-scale", &percent.to_string())
+}
+fn save_setting(key: &str, value: &str) -> anyhow::Result<()> {
     use std::io::Write;
     let dir = setup::app_dir()?;
     std::fs::create_dir_all(&dir)?;
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-    write!(file, "{percent}")?;
-    file.persist(dir.join("ui-scale"))?;
+    write!(file, "{value}")?;
+    file.persist(dir.join(key))?;
     Ok(())
 }
 fn main() -> eframe::Result<()> {
@@ -720,6 +780,11 @@ fn main() -> eframe::Result<()> {
                 .unwrap_or_else(|| PathBuf::from("."));
             let downloads = home.join("Downloads");
             let mut desk = Desk {
+                vegas: setup::app_dir()
+                    .ok()
+                    .and_then(|d| std::fs::read_to_string(d.join("vegas-mp4")).ok())
+                    .as_deref()
+                    == Some("on"),
                 player: player::Player::new(),
                 directory: if downloads.is_dir() { downloads } else { home },
                 rules: Rules {
@@ -734,7 +799,8 @@ fn main() -> eframe::Result<()> {
             let open = std::env::args_os().skip(1).map(PathBuf::from).collect();
             desk.job(&cc.egui_ctx, "Checking tools", move |tx| {
                 import_paths(open, &tx);
-                let _ = tx.send(Event::ToolsChecked(setup::missing()));
+                let (missing, versions) = setup::check_tools();
+                let _ = tx.send(Event::ToolsChecked(missing, versions));
             });
             Ok(Box::new(desk))
         }),

@@ -56,7 +56,7 @@ pub fn raw_command(path: &Path) -> Command {
     }
     c
 }
-fn verify(name: &str, path: &Path) -> Result<()> {
+fn verify(name: &str, path: &Path) -> Result<String> {
     let result = raw_command(path)
         .arg(if name == "yt-dlp" {
             "--version"
@@ -70,14 +70,125 @@ fn verify(name: &str, path: &Path) -> Result<()> {
         "{name} failed its version check: {}",
         String::from_utf8_lossy(&result.stderr)
     );
-    Ok(())
+    let text = String::from_utf8_lossy(&result.stdout);
+    Ok(text
+        .split_whitespace()
+        .nth(if name == "yt-dlp" { 0 } else { 2 })
+        .unwrap_or("unknown")
+        .to_owned())
 }
-pub fn missing() -> Vec<String> {
-    TOOLS
-        .iter()
-        .filter(|name| verify(name, &resolve(name)).is_err())
-        .map(|n| n.to_string())
-        .collect()
+
+#[derive(Default)]
+pub struct Report {
+    pub updates: bool,
+    pub lines: Vec<String>,
+}
+
+fn version(text: &str) -> Option<Vec<u32>> {
+    let text = text
+        .trim()
+        .trim_start_matches(['v', 'n'])
+        .split(['-', '+'])
+        .next()?;
+    let mut numbers = text
+        .split('.')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if numbers.len() < 2 {
+        return None;
+    }
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    Some(numbers)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_package(name: &str) -> String {
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    format!("https://ffmpeg.martin-riedl.de/redirect/latest/macos/{arch}/release/{name}.zip")
+}
+
+fn latest(name: &str) -> Result<String> {
+    let agent = ureq::AgentBuilder::new()
+        .user_agent("QuickTagger")
+        .timeout(Duration::from_secs(10))
+        .redirects(0)
+        .build();
+    #[cfg(target_os = "macos")]
+    if name == "ffmpeg" {
+        // Inspect the release redirect without downloading the archive.
+        let response = agent.get(&mac_package("ffmpeg")).call()?;
+        let location = response
+            .header("Location")
+            .context("Missing FFmpeg release redirect")?;
+        return Ok(location
+            .rsplit('/')
+            .nth(1)
+            .and_then(|v| v.split_once('_'))
+            .context("Missing macOS release version")?
+            .1
+            .to_owned());
+    }
+    let repo = if name == "yt-dlp" {
+        "yt-dlp/yt-dlp"
+    } else {
+        "GyanD/codexffmpeg"
+    };
+    let data: serde_json::Value = agent
+        .get(&format!(
+            "https://api.github.com/repos/{repo}/releases/latest"
+        ))
+        .call()?
+        .into_json()?;
+    Ok(data["tag_name"]
+        .as_str()
+        .context("Missing release version")?
+        .to_owned())
+}
+
+pub fn check_tools() -> (Vec<String>, Vec<(&'static str, String)>) {
+    let mut missing = vec![];
+    let mut versions = vec![];
+    for name in TOOLS {
+        match verify(name, &resolve(name)) {
+            Ok(v) if matches!(name, "yt-dlp" | "ffmpeg") => versions.push((name, v)),
+            Ok(_) => {}
+            Err(_) => missing.push(name.to_owned()),
+        }
+    }
+    (missing, versions)
+}
+
+pub fn compare(versions: Vec<(&'static str, String)>) -> Report {
+    let mut report = Report::default();
+    for (name, installed) in versions {
+        let display = if name == "ffmpeg" { "FFmpeg" } else { name };
+        let installed = installed.split('-').next().unwrap_or(&installed);
+        let line = match latest(name) {
+            Ok(tag) => match (version(installed), version(&tag)) {
+                (Some(local), Some(remote)) if remote > local => {
+                    report.updates = true;
+                    format!("{display} {installed} · Update available ({tag})")
+                }
+                (Some(_), Some(_)) => format!("{display} {installed} · Up to date"),
+                _ => {
+                    format!("{display} {installed} · Latest release {tag} (comparison unavailable)")
+                }
+            },
+            Err(e) => {
+                let _ = crate::diagnostics::write(&format!("{display} update check failed: {e:#}"));
+                format!("{display} {installed} · Could not check for updates")
+            }
+        };
+        report.lines.push(line);
+    }
+    report
 }
 #[cfg(windows)]
 fn asset(agent: &ureq::Agent, repo: &str, suffix: &str) -> Result<(String, String)> {
@@ -213,15 +324,8 @@ fn install_in(root: &Path, progress: impl Fn(String)) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::PermissionsExt;
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "amd64"
-        };
         for &name in &TOOLS[1..] {
-            let url = format!(
-                "https://ffmpeg.martin-riedl.de/redirect/latest/macos/{arch}/release/{name}.zip"
-            );
+            let url = mac_package(name);
             let response = agent.get(&url).call()?;
             let hash_url = format!("{}.sha256", response.get_url());
             let checksum = agent.get(&hash_url).call()?.into_string()?;
@@ -264,6 +368,29 @@ fn install_in(root: &Path, progress: impl Fn(String)) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_versions_compare_numerically() {
+        assert!(version("2026.12.12") > version("2026.09.30"));
+        assert!(version("9.10") > version("9.9.1"));
+        assert_eq!(
+            version("n9.1-essentials_build-www.gyan.dev"),
+            version("9.1.0")
+        );
+        assert_eq!(version("N-12345-gabc"), None);
+    }
+    #[test]
+    #[ignore = "checks the live release feeds"]
+    fn live_tool_updates() {
+        let r = compare(vec![
+            ("ffmpeg", "1.2".into()),
+            ("yt-dlp", "2000.01.01".into()),
+        ]);
+        assert!(
+            r.updates && r.lines.iter().all(|s| s.contains("Update available")),
+            "{:?}",
+            r.lines
+        );
+    }
     #[test]
     #[ignore = "downloads and verifies real release binaries"]
     fn install_latest_tools() -> Result<()> {

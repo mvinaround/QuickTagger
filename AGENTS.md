@@ -10,6 +10,7 @@ QuickTagger is a native Rust desktop app built with eframe and egui. Build and t
 | --- | --- |
 | src/checks.rs | Background artist checks and local file revision history |
 | src/downloads.rs | Playlist discovery, download rows and per-entry progress |
+| src/vegas.rs | Stream inspection, remuxing and H.264/AAC compatibility export |
 | packaging/windows.ps1 and packaging/windows.wxs | Per-user MSI and Explorer actions |
 | src/main.rs | Library selection, tag editor, download form, player lifecycle and UI events |
 | src/media.rs | Tag reads and writes, catalogue lookup, artwork and yt-dlp arguments |
@@ -32,6 +33,9 @@ QuickTagger is a native Rust desktop app built with eframe and egui. Build and t
 Run `cargo fmt --check`, `cargo test --release --locked`, and `cargo build --release --locked`. The media tests need FFmpeg and generate temporary fixtures for MP3, FLAC, WAV and MP4. Launch the built app when changing the UI.
 
 Run the relevant opt-in checks when changing their workflows:
+
+- `cargo test --release --locked vegas_playlist -- --ignored` uses QUICKTAGGER_PLAYLIST_URL with VP9/AAC followed by H.264/AAC.
+- `cargo test --release --locked live_tool_updates -- --ignored` checks both release feeds.
 
 - `cargo test --release --locked download_two_entries -- --ignored` uses QUICKTAGGER_PLAYLIST_URL pointing to a locally served HTML page titled Sample Playlist with two video elements. Keep pending downloads separate from batch targets until each file is validated.
 - Run `./packaging/windows.ps1` after the Windows release build to create the MSI.

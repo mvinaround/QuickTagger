@@ -404,14 +404,16 @@ pub fn command(name: &str) -> Command {
 }
 #[cfg(test)]
 pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
-    download_item(url, fmt, dir, None, |_| {})
+    download_item(url, fmt, dir, None, false, |_| {}, |_| {})
 }
 pub fn download_item(
     url: &str,
     fmt: &str,
     dir: &Path,
     index: Option<usize>,
+    vegas: bool,
     mut progress: impl FnMut(u8),
+    stage_changed: impl FnOnce(&'static str),
 ) -> Result<PathBuf> {
     let parsed = url::Url::parse(url)?;
     ensure!(
@@ -536,12 +538,16 @@ pub fn download_item(
     crate::filename::repair_video(title, &mut fields);
     let dest = dir.join(crate::rename::filename(&fields, fmt, true)?);
     apply(&p, &Change::Download(fields))?;
-    crate::rename::move_exclusive(&p, &dest).with_context(|| {
-        format!(
-            "Cannot save {}. Check for an existing file.",
-            dest.display()
-        )
-    })?;
+    if fmt == "mp4" && vegas {
+        crate::vegas::export(&p, &dest, stage_changed)?;
+    } else {
+        crate::rename::move_exclusive(&p, &dest).with_context(|| {
+            format!(
+                "Cannot save {}. Check for an existing file.",
+                dest.display()
+            )
+        })?;
+    }
     progress(100);
     Ok(dest)
 }

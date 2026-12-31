@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 
 pub struct Request {
+    pub vegas: bool,
     pub url: String,
     pub fmt: &'static str,
     pub dir: PathBuf,
@@ -22,6 +23,7 @@ struct Item {
 enum Update {
     Listed(Vec<Pending>),
     Progress(u8),
+    Stage(&'static str),
     Saved(PathBuf, Fields),
     Failed(String),
 }
@@ -153,9 +155,19 @@ fn run(req: Request, tx: &Sender<Update>) -> Result<()> {
         if tx.send(Update::Progress(0)).is_err() {
             break;
         }
-        let result = media::download_item(&item.url, req.fmt, &dir, item.index, |p| {
-            let _ = tx.send(Update::Progress(p));
-        })
+        let result = media::download_item(
+            &item.url,
+            req.fmt,
+            &dir,
+            item.index,
+            req.vegas,
+            |p| {
+                let _ = tx.send(Update::Progress(p));
+            },
+            |label| {
+                let _ = tx.send(Update::Stage(label));
+            },
+        )
         .and_then(|path| Ok(Update::Saved(path.clone(), media::read(&path)?)));
         if tx
             .send(result.unwrap_or_else(|e| Update::Failed(format!("{} · {e:#}", item.title))))
@@ -189,6 +201,11 @@ impl Desk {
                 Ok(Update::Listed(rows)) => {
                     d.total = rows.len();
                     d.rows = rows.into();
+                }
+                Ok(Update::Stage(label)) => {
+                    if let Some(row) = d.rows.front_mut() {
+                        row.status = label.into();
+                    }
                 }
                 Ok(Update::Progress(p)) => {
                     if let Some(r) = d.rows.front_mut() {
@@ -237,6 +254,7 @@ mod tests {
             dir: dir.path().to_owned(),
             url: "https://example.org/list".into(),
             fmt: "mp3",
+            vegas: false,
         };
         let (folder, _, items) = plan(
             &req,
@@ -249,6 +267,44 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[ignore = "requires QUICKTAGGER_PLAYLIST_URL with VP9/AAC followed by H.264/AAC"]
+    fn vegas_playlist() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        run(
+            Request {
+                dir: dir.path().into(),
+                fmt: "mp4",
+                vegas: true,
+                url: std::env::var("QUICKTAGGER_PLAYLIST_URL")?,
+            },
+            &tx,
+        )?;
+        drop(tx);
+        let mut stages = Vec::new();
+        let mut count = 0;
+        for e in rx {
+            match e {
+                Update::Stage(stage) => stages.push(stage),
+                Update::Saved(path, fields) => {
+                    assert!(!fields[0].is_empty());
+                    let decoded = media::command("ffmpeg")
+                        .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+                        .arg(&path)
+                        .args(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"])
+                        .status()?;
+                    ensure!(decoded.success(), "Could not decode converted file");
+                    count += 1;
+                }
+                Update::Failed(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        assert_eq!(count, 2);
+        assert_eq!(stages, ["Converting", "Remuxing"]);
+        Ok(())
+    }
+    #[test]
     #[ignore = "requires QUICKTAGGER_PLAYLIST_URL pointing to the Sample Playlist test page"]
     fn download_two_entries() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -257,6 +313,7 @@ mod tests {
             Request {
                 dir: dir.path().into(),
                 fmt: "mp3",
+                vegas: false,
                 url: std::env::var("QUICKTAGGER_PLAYLIST_URL")?,
             },
             &tx,
@@ -267,6 +324,7 @@ mod tests {
         for event in rx {
             match event {
                 Update::Listed(rows) => assert_eq!(rows.len(), 2),
+                Update::Stage(_) => panic!("Unexpected video conversion"),
                 Update::Progress(p) => {
                     if p > 0 && p < 100 {
                         progress += 1

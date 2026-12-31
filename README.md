@@ -30,6 +30,16 @@ QuickTagger checks yt-dlp, FFmpeg, FFprobe and FFplay on startup. If a tool is m
 
 Open **Settings > Media tools…** to reinstall or update later. QuickTagger stores its own tools under `%LOCALAPPDATA%\QuickTagger\tools` on Windows and `~/Library/Application Support/QuickTagger/tools` on macOS. Downloads come from the yt-dlp GitHub releases, Gyan's Windows FFmpeg release builds, and Martin Riedl's macOS FFmpeg release builds.
 
+Each launch checks the installed yt-dlp and FFmpeg versions against the stable releases in the background. Open **Settings → Media tools** to see the results. **Tool updates** appears in the header when a newer release is available. Click **Update tools** to install the verified toolset. Going offline leaves local editing and the installed tools available.
+
+## MP4 for VEGAS
+
+Under **Download**, select **MP4** and enable **Auto-remux for VEGAS** before queuing a video or playlist. The option starts off and is remembered on this computer. Each queued URL keeps the setting it had when added.
+
+For a file already on disk, right-click its library row and choose **Export VEGAS copy…**. Choose a new MP4 filename. QuickTagger preserves the original and refuses to overwrite an existing destination.
+
+The export rebuilds the MP4 container with the first video and first audio stream, if present. It copies H.264 8-bit 4:2:0 video and AAC-LC audio. Other video, including VP9 and AV1, is encoded to H.264. Other audio is converted to stereo AAC. Conversion can take time and can reduce quality. Extra tracks and subtitles are omitted. QuickTagger checks the resulting codecs and duration before saving.
+
 ## Background checks
 
 Select tracks and click **Queue checks** to find missing artists. You can add more tracks, browse, play, import and edit other files while the queue runs. **Force recheck** always requests a fresh search, even for an existing artist. Checks run in order. Duplicate pending requests are ignored.

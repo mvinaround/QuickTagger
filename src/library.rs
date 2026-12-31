@@ -98,6 +98,19 @@ impl Desk {
                             ui.close_menu();
                         }
                     });
+                    if self.tool_report.updates
+                        && ui
+                            .add_enabled(
+                                self.worker.is_none()
+                                    && !self.downloads.running()
+                                    && self.review.is_empty(),
+                                primary("Tool updates"),
+                            )
+                            .clicked()
+                    {
+                        self.setup_open = true;
+                        self.setup_message.clear();
+                    }
                     if ui.available_width() > 225. && ui.button("\u{e910}  Activity").clicked() {
                         self.history_open = !self.history_open;
                     }
@@ -368,6 +381,7 @@ impl Desk {
             return;
         }
         ui.separator();
+        let mut vegas_copy = None;
         let mut recheck = None;
         let mut selected = None;
         let mut sort = None;
@@ -519,6 +533,10 @@ impl Desk {
                                 response.context_menu(|ui| {
                                     ui.weak(t.column(4));
                                     let available = selectable && !self.checks.contains(&t.path);
+                                    if t.path.extension().is_some_and(|e|e.eq_ignore_ascii_case("mp4")) && ui.add_enabled(ready && available,egui::Button::new("Export VEGAS copy…")).on_hover_text("Save a new H.264 MP4 with AAC audio. Only the primary video and audio streams are included.").clicked(){
+                                        vegas_copy=Some(t.path.clone());
+                                        ui.close_menu();
+                                    }
                                     if ui.add_enabled(available, egui::Button::new("Force recheck"))
                                         .on_hover_text("Queue a fresh artist lookup even if already checked. Review before saving.")
                                         .clicked()
@@ -536,6 +554,9 @@ impl Desk {
                         });
                     });
             });
+        if let Some(path) = vegas_copy {
+            self.vegas_copy(ctx, path);
+        }
         if let Some(path) = recheck {
             self.enqueue(vec![path], true);
             ctx.request_repaint();
