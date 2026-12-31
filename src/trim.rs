@@ -3,7 +3,17 @@ use anyhow::{ensure, Context, Result};
 use lofty::{config::WriteOptions, file::TaggedFileExt, prelude::TagExt};
 use std::path::Path;
 
-pub fn export(source: &Path, target: &Path, start: f64, end: f64) -> Result<()> {
+#[cfg(test)]
+fn export(source: &Path, target: &Path, start: f64, end: f64) -> Result<()> {
+    export_with_progress(source, target, start, end, |_| {})
+}
+pub fn export_with_progress(
+    source: &Path,
+    target: &Path,
+    start: f64,
+    end: f64,
+    progress: impl FnMut(u8),
+) -> Result<()> {
     let ext = source
         .extension()
         .and_then(|s| s.to_str())
@@ -69,12 +79,7 @@ pub fn export(source: &Path, target: &Path, start: f64, end: f64) -> Result<()> 
         ]),
         _ => anyhow::bail!("Unsupported trim format"),
     };
-    let result = cmd.arg(&output).output().context("Unable to run FFmpeg")?;
-    ensure!(
-        result.status.success(),
-        "FFmpeg trim failed: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    crate::encoding::run(&mut cmd, &output, end - start, progress)?;
     let original = lofty::read_from_path(source)?;
     for tag in original.tags() {
         if tag.tag_type() != lofty::tag::TagType::Id3v1 {

@@ -23,7 +23,7 @@ struct Item {
 enum Update {
     Listed(Vec<Pending>),
     Progress(u8),
-    Stage(&'static str),
+    Stage(&'static str, u8),
     Saved(PathBuf, Fields),
     Failed(String),
 }
@@ -44,19 +44,21 @@ impl Downloads {
             return ("Reading playlist".into(), 0.04);
         }
         let done = self.total - self.rows.len();
+        let action = self
+            .rows
+            .front()
+            .and_then(|r| r.status.split_once(' '))
+            .map(|(label, _)| label)
+            .unwrap_or("Downloading");
         let fraction = self
             .rows
             .front()
-            .and_then(|r| r.status.strip_suffix('%'))
+            .and_then(|r| r.status.split_whitespace().last()?.strip_suffix('%'))
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or_default()
             / 100.;
         (
-            format!(
-                "Downloading   {} / {}",
-                (done + 1).min(self.total),
-                self.total
-            ),
+            format!("{action}   {} / {}", (done + 1).min(self.total), self.total),
             (done as f32 + fraction) / self.total as f32,
         )
     }
@@ -164,8 +166,8 @@ fn run(req: Request, tx: &Sender<Update>) -> Result<()> {
             |p| {
                 let _ = tx.send(Update::Progress(p));
             },
-            |label| {
-                let _ = tx.send(Update::Stage(label));
+            |label, p| {
+                let _ = tx.send(Update::Stage(label, p));
             },
         )
         .and_then(|path| Ok(Update::Saved(path.clone(), media::read(&path)?)));
@@ -202,9 +204,9 @@ impl Desk {
                     d.total = rows.len();
                     d.rows = rows.into();
                 }
-                Ok(Update::Stage(label)) => {
+                Ok(Update::Stage(label, p)) => {
                     if let Some(row) = d.rows.front_mut() {
-                        row.status = label.into();
+                        row.status = format!("{label} {p}%");
                     }
                 }
                 Ok(Update::Progress(p)) => {
@@ -285,7 +287,11 @@ mod tests {
         let mut count = 0;
         for e in rx {
             match e {
-                Update::Stage(stage) => stages.push(stage),
+                Update::Stage(stage, _) => {
+                    if stages.last() != Some(&stage) {
+                        stages.push(stage)
+                    }
+                }
                 Update::Saved(path, fields) => {
                     assert!(!fields[0].is_empty());
                     let decoded = media::command("ffmpeg")
@@ -324,7 +330,7 @@ mod tests {
         for event in rx {
             match event {
                 Update::Listed(rows) => assert_eq!(rows.len(), 2),
-                Update::Stage(_) => panic!("Unexpected video conversion"),
+                Update::Stage(_, _) => panic!("Unexpected video conversion"),
                 Update::Progress(p) => {
                     if p > 0 && p < 100 {
                         progress += 1

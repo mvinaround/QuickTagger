@@ -547,8 +547,10 @@ impl Desk {
                         1,
                         Some(source.clone()),
                     ));
-                    match crate::trim::export(&source, &target, start, end)
-                        .and_then(|_| media::read(&target))
+                    match crate::trim::export_with_progress(&source, &target, start, end, |p| {
+                        let _ = tx.send(Event::Encoding("Trimming", 0, 1, source.clone(), p));
+                    })
+                    .and_then(|_| media::read(&target))
                     {
                         Ok(fields) => {
                             let _ = tx.send(Event::Imported(target, fields));

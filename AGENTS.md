@@ -8,6 +8,8 @@ QuickTagger is a native Rust desktop app built with eframe and egui. Build and t
 
 | File | Responsibility |
 | --- | --- |
+| src/remux.rs | Remuxer tab, batch stream copy and output validation |
+| src/encoding.rs | FFmpeg timestamp progress for remux, conversion and trimming |
 | src/checks.rs | Background artist checks and local file revision history |
 | src/downloads.rs | Playlist discovery, download rows and per-entry progress |
 | src/vegas.rs | Stream inspection, remuxing and H.264/AAC compatibility export |

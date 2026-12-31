@@ -404,7 +404,7 @@ pub fn command(name: &str) -> Command {
 }
 #[cfg(test)]
 pub fn download(url: &str, fmt: &str, dir: &Path) -> Result<PathBuf> {
-    download_item(url, fmt, dir, None, false, |_| {}, |_| {})
+    download_item(url, fmt, dir, None, false, |_| {}, |_, _| {})
 }
 pub fn download_item(
     url: &str,
@@ -413,7 +413,7 @@ pub fn download_item(
     index: Option<usize>,
     vegas: bool,
     mut progress: impl FnMut(u8),
-    stage_changed: impl FnOnce(&'static str),
+    stage_changed: impl FnMut(&'static str, u8),
 ) -> Result<PathBuf> {
     let parsed = url::Url::parse(url)?;
     ensure!(

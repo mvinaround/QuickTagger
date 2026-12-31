@@ -32,6 +32,14 @@ Open **Settings > Media tools…** to reinstall or update later. QuickTagger sto
 
 Each launch checks the installed yt-dlp and FFmpeg versions against the stable releases in the background. Open **Settings → Media tools** to see the results. **Tool updates** appears in the header when a newer release is available. Click **Update tools** to install the verified toolset. Going offline leaves local editing and the installed tools available.
 
+## Remux existing files
+
+Right-click a library track and choose **Open in folder** to select it in Explorer or Finder. Choose **Remux…** to open the **Remuxer** tab. Process the focused track, checked search results or files selected from disk.
+
+**Stream copy** rebuilds the container without changing codecs. **VEGAS compatibility** uses the first video and audio streams in MP4 files and converts incompatible streams as needed. MP3, WAV and FLAC use stream copy in either mode. Copies go beside the originals or in your chosen folder. Existing destinations are never overwritten.
+
+Watch the status column for file progress and the header for batch progress. FFmpeg progress uses media timestamps and stops at 99% while QuickTagger verifies the output. Files with unknown duration may jump straight to verification. See Activity for errors.
+
 ## MP4 for VEGAS
 
 Under **Download**, select **MP4** and enable **Auto-remux for VEGAS** before queuing a video or playlist. The option starts off and is remembered on this computer. Each queued URL keeps the setting it had when added.
@@ -53,7 +61,7 @@ Open **Review (N)** when ready. **Back to library** keeps your selections while 
 - **Download** accepts media and playlist URLs. Choose a destination and format, then click **Queue download**. You can queue another URL while the current one runs. Playlist files go into a subfolder named after the playlist. Pending entries appear below local files with progress percentages. Completed entries load their tags from disk. If one entry fails, check **Activity** for the reason. Remaining entries continue and existing files are never overwritten. Use only media you have permission to download.
 - **Library** imports files individually or from a folder's top level. Click any cell in a track row to focus it in the editor and player. Checkboxes select the targets for batch tools. Library membership lasts for the current session.
 - **Tag editor** changes the selected file's title, artist, album, genre and track number. Save track writes the edit to disk.
-- **Batch tools** can normalize whitespace, fill missing fields from filenames, remove comments, and search the iTunes catalogue for missing album, genre, track number and cover art. Online lookup sends the relevant artist, title or album to Apple. Track lookup requires a matching artist and title, plus album when present. Artwork-only lookup can match by artist and album. Activity history reports missing matches and per-file errors.
+- **Batch** can normalize whitespace, fill missing fields from filenames, remove comments, and search the iTunes catalogue for missing album, genre, track number and cover art. Online lookup sends the relevant artist, title or album to Apple. Track lookup requires a matching artist and title, plus album when present. Artwork-only lookup can match by artist and album. Activity history reports missing matches and per-file errors.
 - **Remove all tags** removes supported tag blocks and embedded cover art after confirmation. Audio/video stream properties remain. Each edit is staged in a sibling temporary file and checked before replacement.
 - Click a details heading to sort or drag its divider to resize. You can scroll, search and sort during a job without changing its targets. Status shows each track's task or outcome. The top right estimates progress for the current stage. Open **Activity** for details.
 - Right-click a track and choose **Force recheck** to search the catalogue again by title even when the file already has an artist. Choose a candidate and save, or cancel to keep the file unchanged. The current rename setting applies on save.
@@ -81,7 +89,7 @@ Open an artist dropdown and type to search its candidates by artist or album. En
 
 Use **Play** beside a review title to hear the local file while choosing an artist. Selecting another track switches playback and keeps your choices. Pause from the row or use the shared bottom player to seek and stop. Saving or cancelling also stops playback.
 
-Use **Batch tools → Apply checked options** to repair existing files. QuickTagger reads numbered filenames such as `02 - Wham! - Last Christmas (Official Video).mp3` as track 2, artist Wham!, title Last Christmas. It retains meaningful version and remix labels.
+Use **Batch → Apply checked options** to repair existing files. QuickTagger reads numbered filenames such as `02 - Wham! - Last Christmas (Official Video).mp3` as track 2, artist Wham!, title Last Christmas. It retains meaningful version and remix labels.
 
 **Clean yt-dlp tags and remove web metadata** targets older downloads with a bracketed YouTube ID. It uses the performer credited in the video title, removes video labels, generic Music genres, web descriptions, upload dates, URLs and comments, and preserves album artwork. New downloads use selected music fields and readable filenames. A destination collision is reported in the activity log.
 

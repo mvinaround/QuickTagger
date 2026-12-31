@@ -50,7 +50,7 @@ fn inspect(path: &Path) -> Result<Streams> {
 pub fn export(
     source: &Path,
     target: &Path,
-    stage_changed: impl FnOnce(&'static str),
+    mut progress: impl FnMut(&'static str, u8),
 ) -> Result<()> {
     ensure!(
         target
@@ -103,20 +103,13 @@ pub fn export(
     } else {
         "Converting"
     };
-    stage_changed(action);
+
     let _ = crate::diagnostics::write(&format!(
         "VEGAS {action} · video copy={} · audio copy={}",
         input.video_copy, input.audio_copy
     ));
-    let result = cmd
-        .args(["-tag:v", "avc1", "-movflags", "+faststart"])
-        .arg(&output)
-        .output()?;
-    ensure!(
-        result.status.success(),
-        "FFmpeg failed: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    cmd.args(["-tag:v", "avc1", "-movflags", "+faststart"]);
+    crate::encoding::run(&mut cmd, &output, input.duration, |p| progress(action, p))?;
     let check = inspect(&output)?;
     ensure!(
         check.video_copy
@@ -142,8 +135,8 @@ impl Desk {
         };
         self.queue(std::slice::from_ref(&source));
         self.job(ctx, "Preparing VEGAS copy", move |tx| {
-            let result = export(&source, &target, |label| {
-                let _ = tx.send(Event::Progress(label, 0, 0, Some(source.clone())));
+            let result = export(&source, &target, |label, p| {
+                let _ = tx.send(Event::Encoding(label, 0, 1, source.clone(), p));
             })
             .and_then(|_| media::read(&target));
             match result {
@@ -220,7 +213,7 @@ mod tests {
                 String::from_utf8_lossy(&result.stderr)
             );
             let original = std::fs::read(&source)?;
-            export(&source, &target, |s| {
+            export(&source, &target, |s, _| {
                 assert_eq!(
                     s,
                     if video == "libx264" && audio == "aac" {
@@ -231,7 +224,7 @@ mod tests {
                 )
             })?;
             assert_eq!(media::read(&target)?[0], "Example");
-            assert!(export(&source, &target, |_| {}).is_err());
+            assert!(export(&source, &target, |_, _| {}).is_err());
             assert_eq!(original, std::fs::read(source)?);
         }
         Ok(())

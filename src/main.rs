@@ -2,11 +2,13 @@
 mod checks;
 mod diagnostics;
 mod downloads;
+mod encoding;
 mod filename;
 mod library;
 mod media;
 mod playback;
 mod player;
+mod remux;
 mod rename;
 mod review;
 mod search;
@@ -28,10 +30,14 @@ enum Page {
     #[default]
     Editor,
     Batch,
+    Remux,
     Download,
 }
 enum Event {
     Progress(&'static str, usize, usize, Option<PathBuf>),
+    Remuxed(PathBuf, Fields),
+    RemuxSummary(usize, usize),
+    Encoding(&'static str, usize, usize, PathBuf, u8),
     Flag(PathBuf, &'static str),
     Renamed(PathBuf, PathBuf),
     BatchReview(Vec<review::Row>, review::Online),
@@ -79,6 +85,9 @@ struct Desk {
     focus: Option<usize>,
     fields: Fields,
     page: Page,
+    remuxer: remux::Remuxer,
+    remux_summary: String,
+    encoding: Option<(PathBuf, u8)>,
     rules: Rules,
     url: String,
     directory: PathBuf,
@@ -279,8 +288,10 @@ impl Desk {
     fn panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.page, Page::Editor, "Editor");
-            ui.selectable_value(&mut self.page, Page::Batch, "Batch tools");
+            ui.spacing_mut().button_padding.x = 5.;
+            ui.selectable_value(&mut self.page, Page::Batch, "Batch");
             ui.selectable_value(&mut self.page, Page::Download, "Download");
+            ui.selectable_value(&mut self.page, Page::Remux, "Remuxer");
         });
         ui.separator();
         ui.add_space(14.);
@@ -430,6 +441,7 @@ impl Desk {
                     }
                 });
             }
+            Page::Remux => self.remux_panel(ui, ctx),
             Page::Download => {
                 ui.heading("Download media");
                 ui.label("Track, video or playlist URL");
@@ -510,8 +522,19 @@ impl eframe::App for Desk {
         let mut events: Vec<_> = self.worker.iter().flat_map(|rx| rx.try_iter()).collect();
         events.extend(self.poll_downloads(ctx));
         for e in events {
+            let remuxed = matches!(&e, Event::Remuxed(..));
             match e {
+                Event::Encoding(label, n, total, path, p) => {
+                    self.progress = (label, n, total);
+                    self.flag(&path, label);
+                    self.encoding = Some((path, p));
+                }
+                Event::RemuxSummary(saved, total) => {
+                    self.remux_summary = format!("Saved {saved} of {total} copies");
+                    self.record(self.remux_summary.clone());
+                }
                 Event::Progress(label, n, total, path) => {
+                    self.encoding = None;
                     self.progress = (label, n, total);
                     if let Some(path) = path {
                         self.flag(&path, label);
@@ -551,7 +574,7 @@ impl eframe::App for Desk {
                         self.record(self.setup_message.clone());
                     }
                 },
-                Event::Imported(p, v) => {
+                Event::Imported(p, v) | Event::Remuxed(p, v) => {
                     self.record(format!("Imported {}", p.display()));
                     if let Some(t) = self.files.iter_mut().find(|t| t.path == p) {
                         t.fields = v.clone();
@@ -559,7 +582,7 @@ impl eframe::App for Desk {
                         self.files.push(Track {
                             status: "Ready",
                             path: p.clone(),
-                            checked: true,
+                            checked: !remuxed,
                             fields: v.clone(),
                         });
                     }
@@ -619,6 +642,7 @@ impl eframe::App for Desk {
                 }
                 Event::Done => {
                     self.worker = None;
+                    self.encoding = None;
                     self.busy.clear();
                     for path in self.confirmed.drain() {
                         checks::remember(&path, "Checked");

@@ -3,6 +3,50 @@ use egui::{vec2, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::path::{Path, PathBuf};
 
+fn progress_bar(ui: &mut egui::Ui, label: &str, p: u8) {
+    ui.add(
+        egui::ProgressBar::new(p as f32 / 100.)
+            .desired_width(ui.available_width())
+            .desired_height(17.)
+            .fill(crate::style::LINE)
+            .text(format!("{p}%")),
+    )
+    .on_hover_text(label);
+}
+
+fn reveal_file(path: &Path) -> std::io::Result<()> {
+    let path = std::path::absolute(path)?;
+    if !path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "File no longer exists",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(&path);
+        arg.push("\"");
+        std::process::Command::new(
+            PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into()))
+                .join("explorer.exe"),
+        )
+        .raw_arg(arg)
+        .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&path)
+        .spawn()?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap())
+        .spawn()?;
+    Ok(())
+}
+
 const HEADERS: [&str; 8] = [
     "Status", "Title", "Artist", "Album", "Filename", "Track", "Genre", "Format",
 ];
@@ -124,7 +168,18 @@ impl Desk {
                                 ui.spacing_mut().item_spacing.y = 4.;
                                 let (task, fraction) = if self.worker.is_some() {
                                     let (label, n, total) = self.progress;
-                                    if total > 0 {
+                                    if let Some((_, percent)) = &self.encoding {
+                                        let value = (*percent as f32) / 100.;
+                                        let count = if total > 1 {
+                                            format!("  {} / {total}", n + 1)
+                                        } else {
+                                            String::new()
+                                        };
+                                        (
+                                            format!("{label}{count}   {percent}%"),
+                                            (n as f32 + value) / total.max(1) as f32,
+                                        )
+                                    } else if total > 0 {
                                         (
                                             format!("{label}   {} / {total}", (n + 1).min(total)),
                                             (n as f32 + 0.5) / total as f32,
@@ -381,6 +436,8 @@ impl Desk {
             return;
         }
         ui.separator();
+        let mut reveal = None;
+        let mut show_remux = None;
         let mut vegas_copy = None;
         let mut recheck = None;
         let mut selected = None;
@@ -477,7 +534,12 @@ impl Desk {
                                 let n=row.index()-self.order.len();
                                 let d=self.downloads.rows.get(n).unwrap_or_else(||&self.downloads.failed[n-self.downloads.rows.len()]);
                                 row.col(|_|{});
-                                row.col(|ui|badge(ui,&d.status));
+                                row.col(|ui|{
+                                    if let Some((action,value))=d.status.split_once(' '){
+                                        if let Ok(p)=value.trim_end_matches('%').parse::<u8>(){progress_bar(ui,action,p);return;}
+                                    }
+                                    badge(ui,&d.status)
+                                });
                                 for value in [d.title.as_str(),"",d.album.as_str(),"","","",d.fmt]{
                                     row.col(|ui|{ui.add(egui::Label::new(value).selectable(false).truncate()).on_hover_text(value);});
                                 }
@@ -496,6 +558,9 @@ impl Desk {
                                     .changed();
                             });
                             row.col(|ui| {
+                                if let Some((_,p))=self.encoding.as_ref().filter(|(path,_)|*path==t.path){
+                                    progress_bar(ui,t.status,*p);return;
+                                }
                                 badge(
                                     ui,
                                     if self.player.path == t.path && self.player.running() {
@@ -532,6 +597,14 @@ impl Desk {
                             if !self.setup_open {
                                 response.context_menu(|ui| {
                                     ui.weak(t.column(4));
+                                    if ui.button("Open in folder").clicked(){
+                                        reveal=Some(t.path.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.add_enabled(selectable,egui::Button::new("Remux…")).clicked(){
+                                        show_remux=Some(index);
+                                        ui.close_menu();
+                                    }
                                     let available = selectable && !self.checks.contains(&t.path);
                                     if t.path.extension().is_some_and(|e|e.eq_ignore_ascii_case("mp4")) && ui.add_enabled(ready && available,egui::Button::new("Export VEGAS copy…")).on_hover_text("Save a new H.264 MP4 with AAC audio. Only the primary video and audio streams are included.").clicked(){
                                         vegas_copy=Some(t.path.clone());
@@ -554,6 +627,19 @@ impl Desk {
                         });
                     });
             });
+        if let Some(path) = reveal {
+            if let Err(e) = reveal_file(&path) {
+                self.record(format!("Cannot show {} in folder: {e}", path.display()));
+                self.history_open = true;
+            }
+        }
+        if let Some(index) = show_remux {
+            if self.focus != Some(index) {
+                self.focus(index);
+            }
+            self.page = super::Page::Remux;
+            self.hide_panel = false;
+        }
         if let Some(path) = vegas_copy {
             self.vegas_copy(ctx, path);
         }
@@ -741,6 +827,14 @@ mod tests {
                 );
             }
             let menu = frame(&mut app, vec![]);
+            for item in ["Open in folder", "Remux…"] {
+                assert!(
+                    menu.shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==item)),
+                    "Missing {item}"
+                );
+            }
             assert!(
                 menu.shapes.iter().any(
                     |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Force recheck")
